@@ -18,11 +18,11 @@ Verifies:
     by default (`Transport.STAMPS_ENFORCED = True`), so only a 64-byte request
     with a valid stamp is acted on; through 1.6.1 all three were accepted.
   - That LXMF triggers a path? request from `LXMRouter.handle_outbound`
-    (line 1777 in LXMF 1.1.0) ONLY when `not has_path(destination_hash) and
+    ONLY when `not has_path(destination_hash) and
     method == OPPORTUNISTIC`. The "always-precedes" claim in older spec drafts
     is too strong: the request is conditional on the path-table miss.
   - The S7.1 retry-loop timing constants on the LXMRouter class
-    (LXMF/LXMRouter.py:30-34): PATH_REQUEST_WAIT = 7, DELIVERY_RETRY_WAIT = 10,
+    (LXMF/LXMRouter.py:37-44): PATH_REQUEST_WAIT = 7, DELIVERY_RETRY_WAIT = 10,
     MAX_DELIVERY_ATTEMPTS = 5, MAX_PATHLESS_TRIES = 1.
 
 Exit code 0 on PASS, non-zero on FAIL.
@@ -296,7 +296,7 @@ def verify_lxmf_only_when_pathless():
 
 
 def verify_retry_constants():
-    # S7.1 timing constants — class-level on LXMRouter (LXMF/LXMRouter.py:30-34).
+    # S7.1 timing constants — class-level on LXMRouter (LXMF/LXMRouter.py:37-44).
     expected = {
         "PATH_REQUEST_WAIT": 7,
         "DELIVERY_RETRY_WAIT": 10,

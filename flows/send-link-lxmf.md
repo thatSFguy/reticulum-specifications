@@ -48,16 +48,23 @@ if direct_link is not None:
     else:
         # PENDING — wait for ACTIVE or CLOSED via established_callback
         ...
-else:
+elif self.attempt_due(lxmessage, delivery_destination_hash):
     # No link exists; establish one IF a path is known, else request_path first.
-    if RNS.Transport.has_path(delivery_destination_hash):
-        delivery_link = RNS.Link(lxmessage.get_destination())          # step 3
-        delivery_link.set_link_established_callback(self.process_outbound)
-        self.direct_links[delivery_destination_hash] = delivery_link
+    lxmessage.delivery_attempts += 1
+    self.schedule_attempt(lxmessage, delivery_destination_hash)
+    if lxmessage.delivery_attempts < self.attempt_limit(lxmessage):
+        if RNS.Transport.has_path(delivery_destination_hash):
+            delivery_link = RNS.Link(lxmessage.get_destination())      # step 3
+            delivery_link.set_link_established_callback(self.process_outbound)
+            self.direct_links[delivery_destination_hash] = delivery_link
+        else:
+            self.request_path(delivery_destination_hash)               # step 0 (path?), debounced
+            self.schedule_attempt(lxmessage, delivery_destination_hash, path_request=True)
     else:
-        RNS.Transport.request_path(delivery_destination_hash)          # step 0 (path?)
-        lxmessage.next_delivery_attempt = time.time() + LXMRouter.PATH_REQUEST_WAIT
+        self.fail_message(lxmessage)
 ```
+
+Retry timing, the attempt limit and the slow-path hold that can delay this step are in [`lxmf-outbound-retry.md`](lxmf-outbound-retry.md).
 
 Setting `process_outbound` itself as the link's established-callback is the trick that connects steps 3-4 to step 5: when the LRPROOF arrives and the link transitions to ACTIVE, the callback re-enters `process_outbound`, finds the now-active link in `self.direct_links`, and proceeds to the transfer branch.
 

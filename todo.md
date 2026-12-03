@@ -127,7 +127,7 @@ to remove their markers:
       now maps lines through a source diff, and `check_citations.py` rejects
       inverted ranges.
 
-- [ ] **Rewrite `flows/lxmf-outbound-retry.md` for LXMF 1.2's retry scheduling.**
+- [x] **Rewrite `flows/lxmf-outbound-retry.md` for LXMF 1.2's retry scheduling.** Done 2026-12-03: rewritten against LXMF 1.3.2, with §7.1, `send-link-lxmf.md` and `send-opportunistic-lxmf.md`; locked by `tools/verify_lxmf_outbound_retry.py`.
       LXMF 1.2 replaced the fixed schedule the flow describes. Retry waits now
       come from `schedule_attempt`, scaled to the destination's round-trip time
       (`max(DELIVERY_RETRY_WAIT, round_trip)` plus airtime jitter); the attempt
