@@ -2,9 +2,12 @@
 Verifier for SPEC.md S6.1, S6.2, S6.3, S6.6.
 
 Locks in the corrections previously made to S6.2 (LRPROOF body order)
-and S6.3 (link_id derivation offsets) by exercising the actual upstream
-Link.validate_request -> handshake -> prove pipeline and asserting the
-wire bytes match the spec at every step.
+and S6.3 (link_id derivation offsets) by exercising upstream's
+handshake -> prove steps and asserting the wire bytes match the spec at
+every step. The responder Link is built by hand, inlining the body of
+Link.validate_request, so this does NOT exercise validate_request's own
+S6.1.1 stamp gate or its MTU/mode parsing; verify_link_request_stamp.py
+and verify_link_lifecycle.py drive validate_request itself.
 
 Scenarios:
 
@@ -25,8 +28,8 @@ Scenarios:
         signature(64) || responder_X25519_pub(32) || [signalling(3)]
      (Earlier spec revisions had link_id || pub || sig || signalling,
      which was wrong — link_id is in the packet header, not the body.)
-     Build a responder Link via Link.validate_request, capture the
-     proof_data emitted by Link.prove, slice and verify.
+     Build a responder Link (validate_request's steps, inlined),
+     capture the proof_data emitted by Link.prove, slice and verify.
 
   4. signed_data per S6.2 (used in the LRPROOF):
         link_id || responder_X25519_pub || responder_long_term_Ed25519_pub

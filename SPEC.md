@@ -27,7 +27,8 @@ Source citations refer to the standard `pip install rns lxmf` install layout (`R
   - [2.3 Originator HEADER_1 → HEADER_2 conversion](#23-originator-header_1-header_2-conversion)
   - [2.4 Hop count](#24-hop-count)
   - [2.5 Context byte](#25-context-byte)
-  - [2.6 Source](#26-source)
+  - [2.6 Interface Access Codes (IFAC)](#26-interface-access-codes-ifac)
+  - [2.7 Source](#27-source)
 - [3. Token cryptography (modified Fernet)](#3-token-cryptography-modified-fernet)
   - [3.1 Wire format](#31-wire-format)
   - [3.2 Encrypt steps (opportunistic)](#32-encrypt-steps-opportunistic)
@@ -350,7 +351,7 @@ self.destination_type = (self.flags & 0b00001100) >> 2
 self.packet_type      = (self.flags & 0b00000011)
 ```
 
-Bit 7 (`ifac_flag`) is set immediately before transmission when the egress interface has an IFAC identity attached. In RNS 1.6.2 `Transport.transmit` (`RNS/Transport.py:1627-1633` → `def transmit(interface,`) delegates this to `Transport.handle_outgoing_ifac` (`RNS/Transport.py:1575-1593` → `def handle_outgoing_ifac(interface,`); through RNS 1.5.0 the same code was inline in `transmit` itself. The setter is unambiguous:
+Bit 7 (`ifac_flag`) is set immediately before transmission when the egress interface has an IFAC identity attached. In RNS 1.6.2 `Transport.transmit` (`RNS/Transport.py:1627-1633` → `def transmit(interface,`) delegates this to `Transport.handle_outgoing_ifac` (`RNS/Transport.py:1575-1593` → `def handle_outgoing_ifac(interface,`); through RNS 1.5.0 the same code was inline in `transmit` itself. The full transform, including the masking that hides bits 6–0 of this byte on the wire, is in §2.6. The setter:
 
 ```python
 # RNS/Transport.py:1585, 1592
@@ -364,7 +365,9 @@ x |= 1 << (8 * n - 1)                                       # bit 7 re-asserted 
 pre-1.5.2 byte-at-a-time form of the same transform. The two produce identical
 bytes on the wire; only the masking arithmetic differs.
 
-When `ifac_flag = 1`, an `ifac_size`-byte IFAC field appears immediately after byte 2 of the header — i.e. between the `hops` byte and the start of `ADDRESSES`. `ifac_size` is interface-configured and ranges from `IFAC_MIN_SIZE = 1` byte (`RNS/Reticulum.py:152-156` → `HEADER_MAXSIZE =`) up to 64 bytes (full Ed25519 signature). The receiving side strips the IFAC after verification and rebuilds the un-IFACed packet for upstream processing — `Transport.handle_ifac` (`RNS/Transport.py:1998-2025` → `def handle_ifac(raw,`), with the pre-1.5.2 form retained as `Transport.handle_ifac_legacy` (`RNS/Transport.py:2028-2059` → `def handle_ifac_legacy(raw,`).
+When `ifac_flag = 1`, an `ifac_size`-byte IFAC field sits at wire offset 2, between the `hops` byte and the start of `ADDRESSES`. On the wire **every byte except the IFAC field is masked**, including bits 6–0 of the flags byte and the whole `hops` byte. A receiver cannot read any header field of an IFAC packet until it has removed the IFAC (§2.6.4). `ifac_size` is set per interface. Its minimum is `IFAC_MIN_SIZE = 1` byte (`RNS/Reticulum.py:153` → `IFAC_MIN_SIZE    = 1`). The largest working value is 64 bytes, a full Ed25519 signature; upstream does not enforce that limit (§2.6.1). The receiver removes the IFAC after verifying it and processes the rebuilt packet without IFAC: `Transport.handle_ifac` (`RNS/Transport.py:1998-2025` → `def handle_ifac(raw,`), with the pre-1.5.2 form kept as `Transport.handle_ifac_legacy` (`RNS/Transport.py:2028-2059` → `def handle_ifac_legacy(raw,`).
+
+> ⚠️ **Spec correction (RNS 1.6.2 review).** This paragraph previously placed the IFAC field "immediately after byte 2" (it starts *at* offset 2) and did not say that the flags and hops bytes are masked. Read literally, it let an implementation parse `header_type` and the other fields from wire byte 0 of an IFAC packet, where bits 6–0 are masked.
 
 > ⚠️ **Spec correction.** Earlier revisions of this section (through commit [`8c4d550`](https://github.com/thatSFguy/reticulum-specifications/commit/8c4d550)) treated `header_type` as a 2-bit field occupying bits 7-6, with bit 7 reserved. That was wrong: bit 7 has always been the IFAC flag (`Transport.handle_outgoing_ifac` line 1282 as of RNS 1.5.2; `Transport.transmit` line 1255 as of RNS 1.5.0), and `header_type` is 1 bit at position 6. The official manual §4.6.3 documents the correct layout. Implementations that followed the prior wording will mis-parse IFAC-protected packets as `header_type = 2 or 3` and reject them. Surfaced by the reporter on [issue #4](https://github.com/thatSFguy/reticulum-specifications/issues/4) item #1.
 
@@ -461,7 +464,93 @@ Full context inventory from `RNS/Packet.py:72-92` → `NONE = 0x00 # Generic` (R
 | `0xFE` | LRRTT | Link round-trip-time reply — initiator's link-activation packet (§6.4.2) |
 | `0xFF` | LRPROOF | Link request proof (§6.2) |
 
-### 2.6 Source
+### 2.6 Interface Access Codes (IFAC)
+
+IFAC is a per-interface authentication and masking layer keyed by a pre-shared secret. When an interface has IFAC enabled, every packet sent on it carries an access code, and the node drops any frame received on it without a valid one. All nodes on the segment share the same credentials, so IFAC authenticates **membership of the segment**, not the individual sender. It sits below everything else in this document: a node removes the IFAC from an inbound frame before any other processing (packet parse, hop limit, dedup, announce validation), and adds it to an outbound frame as the last step before the interface. Packet hashes, link IDs and signatures are always computed over the packet *without* IFAC.
+
+#### 2.6.1 Configuration
+
+Upstream enables IFAC on an interface when either `network_name` (alias `networkname`) or `passphrase` (alias `pass_phrase`) is set (`RNS/Reticulum.py:1093` → `ifac_netname = None`, `:1101` → `ifac_netkey = None`). Both may be set. The literal string `None` and the empty string are ignored. `ifac_size` is configured in **bits** and floored to whole bytes; a value below `IFAC_MIN_SIZE*8 = 8` bits is ignored (`RNS/Reticulum.py:1091` → `if c.as_int("ifac_size") >= Reticulum.IFAC_MIN_SIZE*8: ifac_size = c.as_int("ifac_size")//8`). Without a usable value the interface class's `DEFAULT_IFAC_SIZE` applies (`RNS/Reticulum.py:1253-1254` → `if ifac_size != None: interface.ifac_size = ifac_size`):
+
+| Interface classes | `DEFAULT_IFAC_SIZE` |
+|---|---|
+| base `Interface`, `AutoInterface`, `UDPInterface`, `TCPClientInterface`, `TCPServerInterface`, `BackboneInterface`, `BackboneClientInterface`, `I2PInterface`, `WeaveInterface` | 16 bytes (`RNS/Interfaces/Interface.py:95` → `DEFAULT_IFAC_SIZE = 16`) |
+| `RNodeInterface`, `RNodeMultiInterface`, `SerialInterface`, `KISSInterface`, `AX25KISSInterface`, `PipeInterface` | 8 bytes (`RNS/Interfaces/RNodeInterface.py:110` → `DEFAULT_IFAC_SIZE = 8`) |
+
+Both ends MUST use the same `ifac_size`. Nothing on the wire carries it; the receiver takes it from its own configuration. Upstream does not clamp large values. Above 512 bits (64 bytes), `sign()[-ifac_size:]` still yields only 64 bytes, the mask no longer lines up with the frame, `handle_outgoing_ifac` raises, and `Transport.transmit` logs the error and sends nothing. A working configuration therefore uses 1–64 bytes.
+
+A spawned per-peer interface (TCP server clients, Backbone, I2P, Auto and Weave peers) copies the parent's `ifac_size`, `ifac_netname` and `ifac_netkey` and repeats the derivation below (e.g. `RNS/Interfaces/AutoInterface.py:567` → `spawned_interface.ifac_size = self.ifac_size`, `RNS/Interfaces/TCPInterface.py:643` → `spawned_interface.ifac_key = RNS.Cryptography.hkdf(`).
+
+#### 2.6.2 Key derivation
+
+`RNS/Reticulum.py:1298-1312` → `if interface.ifac_netname != None or interface.ifac_netkey != None:` (repeated in `Reticulum._add_interface`, `:1467` → `if interface.ifac_netname != None or interface.ifac_netkey != None:`):
+
+```
+origin   = (netname    set ? SHA-256(UTF-8(netname))    : "")
+        || (passphrase set ? SHA-256(UTF-8(passphrase)) : "")     // this order; 32 or 64 bytes
+ifac_key = HKDF-SHA256(IKM  = SHA-256(origin),
+                       salt = IFAC_SALT,
+                       info = "",
+                       L    = 64)
+IFAC_SALT = adf54d882c9a9b80771eb4995d702d4a3e733391b2a0f53f416d9f907e55cff8
+```
+
+(`RNS/Reticulum.py:154` → `IFAC_SALT        = bytes.fromhex("adf54d882c9a9b80771eb4995d702d4a3e733391b2a0f53f416d9f907e55cff8")`, `:1308` → `interface.ifac_key = RNS.Cryptography.hkdf(length=64, derive_from=ifac_origin_hash,`.) `RNS.Cryptography.hkdf` is RFC 5869 HKDF-SHA256; with `context=None` the info string is empty (`RNS/Cryptography/HKDF.py:51` → `if context == None: context = b""`).
+
+The **IFAC identity** is `RNS.Identity.from_bytes(ifac_key)` (`RNS/Reticulum.py:1311` → `interface.ifac_identity = RNS.Identity.from_bytes(interface.ifac_key)`). `ifac_key[0:32]` becomes an X25519 private key, which IFAC never uses; `ifac_key[32:64]` is the Ed25519 private seed (`RNS/Identity.py:1124-1127` → `self.prv_bytes     = prv_bytes[:Identity.KEYSIZE//8//2]`). Only the Ed25519 half takes part in IFAC. `ifac_signature = Ed25519-sign(SHA-256(ifac_key))` (`RNS/Reticulum.py:1312` → `interface.ifac_signature = interface.ifac_identity.sign(RNS.Identity.full_hash(interface.ifac_key))`) is used only for local status display (`rnstatus`) and never appears on the wire.
+
+Netname only, passphrase only, and both set produce three different keys. `ifac_size` does not affect the key.
+
+#### 2.6.3 Egress
+
+`Transport.transmit` passes every frame sent on an interface with an `ifac_identity` through `Transport.handle_outgoing_ifac` (`RNS/Transport.py:1629` → `if interface.ifac_identity != None: interface.process_outgoing(Transport.handle_outgoing_ifac(interface, raw))`, `RNS/Transport.py:1575-1593` → `def handle_outgoing_ifac(interface,`). With `raw` the complete packet without IFAC (§2.2) and `n = ifac_size`:
+
+```
+sig   = Ed25519-sign(ifac_ed25519_key, raw)          // 64 bytes, deterministic (RFC 8032)
+ifac  = sig[64-n : 64]                               // the LAST n bytes of the signature
+mask  = HKDF-SHA256(IKM = ifac, salt = ifac_key, info = "", L = len(raw) + n)
+
+plain = (raw[0] | 0x80) || raw[1] || ifac || raw[2:] // flag set, IFAC inserted at offset 2
+wire[0]           = (plain[0] ^ mask[0]) | 0x80      // bits 6-0 masked; bit 7 forced to 1
+wire[1]           =  plain[1] ^ mask[1]              // hops byte masked
+wire[2 .. 2+n)    =  ifac                            // NOT masked
+wire[k], k ≥ 2+n  =  plain[k] ^ mask[k]              // addresses, context, data: masked
+```
+
+The mask is indexed by **wire** offset: payload byte `raw[j]` (j ≥ 2) is XORed with `mask[j + n]`, and `mask[2 .. 2+n)` is generated but unused. The IFAC is a deterministic function of `(ifac_key, raw)`, and the mask of the IFAC, so two identical packets produce identical wire bytes. The wire frame is `len(raw) + n` bytes. `Reticulum.MDU` reserves only `IFAC_MIN_SIZE = 1` byte for it (`RNS/Reticulum.py:156` → `MDU              = MTU - HEADER_MAXSIZE - IFAC_MIN_SIZE`), so a full-size packet on an IFAC interface goes out as up to `500 + n − 1` bytes.
+
+`Transport.handle_outgoing_ifac_legacy` (`RNS/Transport.py:1596-1624` → `def handle_outgoing_ifac_legacy(interface,`) is the pre-1.5.2 byte-loop form and produces identical bytes. `I2PInterface` also calls `handle_outgoing_ifac` directly for frames it sends itself (`RNS/Interfaces/I2PInterface.py:485` → `if self.ifac_identity: raw = RNS.Transport.handle_outgoing_ifac(self, packet.raw);`). A transport node forwarding a packet applies IFAC with the **egress** interface's credentials: IFAC is per hop, not end to end.
+
+#### 2.6.4 Ingress
+
+`Transport.preprocess_inbound` (`RNS/Transport.py:2075-2098` → `# If interface access codes are enabled,`) checks every frame in this order before parsing it:
+
+1. `len(raw) <= 2` → drop (protocol violation), whether or not IFAC is enabled.
+2. Interface **has** IFAC:
+   - Bit 7 of `raw[0]` clear → drop (`"Missing IFAC flag on packet for IFAC-enabled interface"`).
+   - `len(raw) <= 2 + ifac_size` → drop.
+   - Otherwise `Transport.handle_ifac` (`RNS/Transport.py:1998-2025` → `def handle_ifac(raw,`):
+     ```
+     ifac     = raw[2 : 2+n]
+     mask     = HKDF-SHA256(IKM = ifac, salt = ifac_key, info = "", L = len(raw))
+     unmasked = raw XOR mask, except bytes [2, 2+n) left as-is
+     new_raw  = (unmasked[0] & 0x7F) || unmasked[1] || unmasked[2+n:]
+     accept iff Ed25519-sign(ifac_ed25519_key, new_raw)[-n:] == ifac
+     ```
+     The receiver *re-signs* `new_raw` and compares. A truncated signature cannot be verified with the public key, so the receiver must hold the private key; every member of the segment derives it from the shared credentials. On a match, `new_raw` replaces `raw` for all further processing. On a mismatch, the frame is dropped.
+3. Interface **has no** IFAC and bit 7 of `raw[0]` is set → drop (`"IFAC flag set on packet for interface without IFAC enabled"`). Bit 7 MUST therefore be 0 on every frame sent on an interface without IFAC.
+
+Each IFAC drop increments `interface.ifac_violations` through `Interface.ifac_violation` (`RNS/Interfaces/Interface.py:383` → `def ifac_violation(self, description=None):`). Nothing is sent back. Frames that upstream re-injects internally (held announces) pass `ifac_handled=True` and are not checked again (`RNS/Interfaces/Interface.py:341` → `RNS.Transport.inbound(selected_announce_packet.raw, selected_announce_packet.receiving_interface, tc=RNS.Transport.TC_INGRESS_LIMITED, ifac_handled=True)`). The MTU check that follows applies to the stripped packet, with an `ifac_size` allowance (`RNS/Transport.py:2103` → `if interface and len(raw) > interface.HW_MTU + (interface.ifac_size or 0):`).
+
+#### 2.6.5 Interop notes
+
+- A size mismatch fails exactly like a key mismatch: the receiver slices `ifac_size` bytes from its own configuration.
+- Discovery announces (§4.8) publish a discoverable interface's netname and passphrase in the `info` map when `publish_ifac` is set. The map is encrypted only when discovery encryption is on (`RNS/Discovery.py:235-237` → `if interface.discovery_publish_ifac == True:`).
+- Shared-instance local client interfaces (§12.6) never have IFAC: `LocalInterface` sets `ifac_size` but never an `ifac_identity`.
+
+Verified by `tools/verify_ifac.py`. It configures interfaces through upstream's own config parser and checks the key derivation, identity, IFAC value, mask and wire layout byte for byte against an independent HKDF/Ed25519 recomputation at sizes 1, 8, 16 and 64; that valid frames are accepted and yield the original packet; that each drop case above is rejected; the size and alias config rules; the per-class defaults; and the oversize failure.
+
+### 2.7 Source
 
 `RNS/Packet.py` for the constants and `_pack` / `_unpack` methods. `RNS/Transport.py` for the routing-side HEADER_1↔HEADER_2 transitions.
 
@@ -745,9 +834,15 @@ On a fully validated announce, the receiver MUST update its caches in this order
 
 1. **`known_destinations[destination_hash]`** ← `[recv_time, packet_hash, public_key, app_data, last_used, stamp, stamp_value, lr_cost]` — populates the table that `RNS.Identity.recall(dest_hash)` reads when constructing outbound destinations (`RNS/Identity.py::remember` → `Identity.known_destinations[destination_hash] = [time.time(), packet_hash, public_key, app_data, 0, stamp, stamp_value, lr_cost]`). The last three elements are new in RNS 1.6 (§4.7). Through 1.5.7 the entry had five elements, and 1.6 pads older entries to eight when it loads them. `app_data` here has the stamp trailer removed only if the stamp validated. Without this, every subsequent outbound message to this peer fails because no public key is available for Token encryption.
 2. **`known_ratchets[destination_hash]`** ← `ratchet_pub` (only if `context_flag == 1` and `ratchet_pub != b""`) — `Identity._remember_ratchet` (`RNS/Identity.py::_remember_ratchet` → `if Identity.known_ratchets.get(destination_hash) == ratchet: return`). The ratchet is also persisted for use across restarts. Since RNS 1.6 it goes into the `known_destinations.db` store when one is open (`RNS/Identity.py::_remember_ratchet` → `store.remember_ratchet(destination_hash, ratchet, time.time())`), and otherwise to the legacy per-file `{storagepath}/ratchets/{hexhash}`. Storage layout is implementation-private.
-3. **`path_table`** entry update or insertion (see §4.6 — TBD when the relay rebroadcast spec lands), gated by:
-   - `random_blob` (= `random_hash`) not in the cached `random_blobs` history for this destination — cheap replay defence (`RNS/Transport.py:2631, 2664, 2675` → `if not random_blob in random_blobs and`).
-   - Hop count comparison against any existing entry: equal-or-fewer hops always win; more hops win only if the cached path has expired or the new announce's emission timestamp (from `random_hash[5:10]`) is more recent than every cached blob's timestamp (`RNS/Transport.py:2646-2681` → `# If an announce`).
+3. **`path_table`** entry update or insertion. Only for an announce with `hops < PATHFINDER_M+1` whose destination is not local. With no existing entry, the announce is inserted. With an existing entry, `timebase(blob)` is the 5-byte emission timestamp `random_blob[5:10]`, and the decision depends on the hop count (`RNS/Transport.py:2595-2696` → `should_add = False`):
+   - **Equal or fewer hops** than the cached entry (`:2629` → `if packet.hops <= existing_path_entry[IDX_PT_HOPS]:`). Replace if `random_blob` is not in the cached `random_blobs` **and** the announce's timebase is newer than the newest cached timebase (`:2631` → `if not random_blob in random_blobs and announce_emitted > path_timebase:`). Otherwise replace only if the timebase **equals** the newest cached timebase and the receiving interface has higher `gravity` than the cached entry's interface (`:2641` → `if announce_gravity <= current_gravity: should_add = False`). An equal-hop announce that is older, or a re-heard copy on an interface of equal or lower gravity, does **not** replace the entry.
+   - **More hops.** Replace if the cached path has expired and `random_blob` is new (`:2660` → `if (now >= path_expires):`). If the path has not expired, replace if the announce's timebase is newer than every cached timebase and `random_blob` is new (`:2674` → `if (announce_emitted > path_announce_emitted):`), or if the timebase equals the newest cached one and the path is marked unresponsive (`:2686` → `if Transport.path_is_unresponsive(packet.destination_hash):`). The unresponsive case updates the path table only; the announce is not rebroadcast.
+
+   An older announce usually never reaches this step. For a known destination, `Transport.inbound` first runs `announce_prefilter`, which drops an announce whose timebase is older than the cached path's, or equal to it without higher gravity or an unresponsive path (`RNS/Transport.py:2142` → `if prefilter_conditions and not Transport.announce_prefilter(packet, path_entry):`, `:4463` → `def announce_prefilter(announce_packet, path_entry):`). The prefilter ignores path expiry, so an *older* announce for an expired path is dropped as well. The prefilter is skipped when the announce is a PATH_RESPONSE, or the destination has a pending path request, a pending discovery path request, or an entry in the rebroadcast `announce_table`.
+
+   Verified by `tools/verify_transport_paths.py`.
+
+> ⚠️ **Spec correction (RNS 1.6.2 review).** This step previously said that equal-or-fewer hops "always win". They win only with a new `random_blob` and a newer emission timebase, or on the same timebase via a higher-gravity interface. An implementation that always accepted fewer hops could be steered onto a stale or replayed path.
 
 #### 7. `PATH_RESPONSE` distinction
 
@@ -760,7 +855,7 @@ An announce whose outer packet `context == PATH_RESPONSE (0x0B)` is the responde
 
 These are not wire-spec MUST rules but most working clients implement them; without them the implementation will misbehave in busy meshes:
 
-- **Per-interface ingress rate limiting.** When the inbound announce rate on an interface exceeds `IC_BURST_FREQ_NEW = 6 Hz` (interfaces less than 2 hours old) or `IC_BURST_FREQ = 35 Hz` (older), and the announced destination is **not** in `path_table` and **not** in `path_requests`, the announce is held in the interface's `held_announces` dict for later release rather than processed immediately. Released later in lowest-hop-count-first order. (`RNS/Interfaces/Interface.py:59-273` → `IA_FREQ_SAMPLES =`.) Without this, a flood of unknown-destination announces can drown out everything else.
+- **Per-interface ingress rate limiting.** Ingress control applies only to announces for destinations **not** in `path_table`, and not while a path request or discovery path request for the destination is pending (`RNS/Transport.py:2160` → `if packet.destination_hash in Transport.path_requests or packet.destination_hash in Transport.discovery_path_requests:`). A burst starts when the interface's inbound announce rate exceeds `IC_BURST_FREQ_NEW = 3` Hz (interfaces younger than `IC_NEW_TIME` = 2 h) or `IC_BURST_FREQ = 10` Hz (older) (`RNS/Interfaces/Interface.py:76` → `IC_BURST_FREQ_NEW        = 3`, `:77` → `IC_BURST_FREQ            = 10`). The burst stays active at least `IC_BURST_HOLD = 15` s and until the rate drops back below the threshold. During a burst, announces are held in the interface's `held_announces` dict, one per destination, at most `MAX_HELD_ANNOUNCES = 64` (`RNS/Interfaces/Interface.py:71` → `MAX_HELD_ANNOUNCES  = 64`). Announces with `hops >= PATHFINDER_M-1`, and new destinations once the dict is full, are dropped. Release starts `IC_BURST_PENALTY = 15` s after the burst began and proceeds one announce per `IC_HELD_RELEASE_INTERVAL = 5` s while the rate is below the threshold, lowest hop count first. Held announces that `announce_prefilter` would now reject are culled instead (`RNS/Interfaces/Interface.py:308` → `def process_held_announces(self):`). Path requests have a separate limiter with `IC_PR_BURST_FREQ_NEW = 3` Hz and `IC_PR_BURST_FREQ = 8` Hz. All of these defaults can be overridden in the `[reticulum]` config (e.g. `ic_burst_freq`, `ic_max_held_announces`). Without this, a flood of unknown-destination announces can drown out everything else.
 - **`random_blob` history cap.** The cached `random_blobs` list per destination is bounded by `Transport.MAX_RANDOM_BLOBS` (= 64 in RNS 1.6.2 at `RNS/Transport.py:243` → `MAX_RANDOM_BLOBS =`) to keep the path table from growing without bound under a long-lived destination's announce stream (`RNS/Transport.py:2720` → `random_blobs = random_blobs[-Transport.MAX_RANDOM_BLOBS:]`).
 - **Self-announce filter.** §9.5 — drop announces where `destination_hash` matches one of the receiver's own destinations to avoid populating its own contact list with itself.
 
@@ -1334,7 +1429,7 @@ data = [peering_key(32), [transient_id_1, transient_id_2, ...]]
 Where:
 
 - `peering_key` is a 32-byte proof-of-work key per §5.8.4.
-- `transient_id_N` is the 16-byte hash of an LXM (`= SHA256(lxmf_data)[:16]` — the truncated hash of the full encrypted LXMF body) that the offering node has and thinks the receiving node might want.
+- `transient_id_N` is the **32-byte** full SHA-256 of an LXM's propagated body (`= RNS.Identity.full_hash(lxmf_data)`, not truncated; `LXMF/LXMRouter.py:2837` → `transient_id = RNS.Identity.full_hash(lxmf_data)`), naming a message that the offering node has and thinks the receiving node might want. A 16-byte id never matches a `propagation_entries` key, so the receiver would ask for everything and a `have_ids` purge (§5.8.3) would delete nothing.
 
 The receiving node validates the peering_key, then for each `transient_id`:
 
@@ -1365,7 +1460,7 @@ Error responses (`LXMPeer.py:24-31` → `ERROR_NO_IDENTITY =`):
 | `ERROR_NO_IDENTITY` | `0xf0` | Link wasn't `identify()`-d before the offer arrived. Initiator should retry with `link.identify()`. |
 | `ERROR_NO_ACCESS` | `0xf1` | Peer rejected (e.g. `from_static_only=True` on the receiver). |
 | `ERROR_INVALID_KEY` | `0xf3` | Peering key failed proof-of-work validation. |
-| `ERROR_INVALID_DATA` | `0xf4` | Offer payload didn't match the expected `[key, [ids]]` shape. |
+| `ERROR_INVALID_DATA` | `0xf4` | Offer payload is not a list (and shorter than 2). The check is `if type(data) != list and len(data) < 2` (`LXMF/LXMRouter.py:2635` → `if type(data) != list and len(data) < 2: return LXMPeer.ERROR_INVALID_DATA`), so a *list* shorter than 2, such as `[key]`, does not get `0xf4`: it raises inside the handler, which then returns `None`. |
 | `ERROR_INVALID_STAMP` | `0xf5` | Inbound stamp failed validation. |
 | `ERROR_THROTTLED` | `0xf6` | Peer is rate-limiting; postpone for `PN_STAMP_THROTTLE` (300 s, see below). |
 | `ERROR_NOT_FOUND` | `0xfd` | Control paths only: the 16-byte hash passed to `/pn/peer/sync` or `/pn/peer/unpeer` is not a current peer. |
@@ -1445,17 +1540,17 @@ The propagation node only returns messages whose `propagation_entries[tid][0] ==
 
 #### 5.8.4 Peering keys (PoW for peer-to-peer auth)
 
-Two propagation nodes that want to peer must each compute a peering key for the relationship (`LXStamper.py::validate_peering_key`, and `LXMPeer` generating with `WORKBLOCK_EXPAND_ROUNDS_PEERING`, which is 0 since LXMF 1.3.2):
+A propagation node that offers messages to a peer must first compute a peering key for that peer (`LXStamper.py::validate_peering_key`, and `LXMPeer` generating with `WORKBLOCK_EXPAND_ROUNDS_PEERING`, which is 0 since LXMF 1.3.2). The key is directional: each side of a two-way peering computes its own. The material is the **receiver's** identity hash, then the **offerer's**. Both are 16-byte *identity* hashes, not destination hashes. The offerer builds it in `LXMF/LXMPeer.py:260` → `key_material        = self.identity.hash+self.router.identity.hash`, where `self.identity` is the peer it offers to. The receiver checks it in `LXMF/LXMRouter.py:2637` → `peering_id         = self.identity.hash+remote_identity.hash`. A key computed over the swapped order (offerer ‖ receiver) is rejected with `ERROR_INVALID_KEY` (`0xf3`).
 
 ```python
-peering_id = self.identity.hash + remote_identity.hash    # 32 bytes (16 + 16)
+peering_id = receiver_identity_hash + offerer_identity_hash   # 32 bytes (16 + 16)
 workblock  = peering_id                                   # LXMF >= 1.3.2; through 1.3.1: stamp_workblock(peering_id, expand_rounds=25)
 peering_key = (find any 32B value such that
                SHA256(workblock || peering_key)
                has at least target_cost leading zero bits)
 ```
 
-`target_cost` is the receiving node's `peering_cost` (announced in element [7][2] of the propagation announce app_data since LXMF 1.3, and rounded up in [5][2]; see §5.8.5). It can be fractional (§5.7.2). Like message stamps, LXMF 1.3 accepts a peering key valid against either the non-expanded `peering_id` or the legacy 25-round expansion (§5.7.2 callout). LXMF 1.3.2 generates the non-expanded form. LXMF ≤ 1.2 validates only the 25-round one, so it rejects a 1.3.2 node's peering key. The default `peering_cost` rose from 18.0 to 23.2 in LXMF 1.3.2 (§5.8.5). Peering keys are amortized: computed once between two propagation nodes and reused for every subsequent `/offer` for the lifetime of the peering.
+`target_cost` is the receiving node's `peering_cost` (announced in element [7][2] of the propagation announce app_data since LXMF 1.3, and rounded up in [5][2]; see §5.8.5). It can be fractional (§5.7.2). Like message stamps, LXMF 1.3 accepts a peering key valid against either the non-expanded `peering_id` or the legacy 25-round expansion (§5.7.2 callout). LXMF 1.3.2 generates the non-expanded form. LXMF ≤ 1.2 validates only the 25-round one, so it rejects a 1.3.2 node's peering key. The default `peering_cost` rose from 18.0 to 23.2 in LXMF 1.3.2 (§5.8.5). Peering keys are amortized: computed once between two propagation nodes and reused for every subsequent `/offer` for the lifetime of the peering. The key order, the 32-byte `transient_id`s (§5.8.2), the three `/offer` response shapes and the error codes are verified by `tools/verify_propagation_offer.py`.
 
 #### 5.8.5 Propagation node announce app_data
 
@@ -2057,18 +2152,24 @@ else:
     signalling_bytes = Link.signalling_bytes(RNS.Reticulum.MTU, self.mode)
 ```
 
-When the responder emits an LRPROOF with signalling, the encoded `mtu` is the **min** of its own next-hop view and what arrived in the LINKREQUEST. In RNS 1.6.2 the clamp is performed by transit relays in the DATA forwarding path (`RNS/Transport.py:2437-2465` → `if packet.packet_type == RNS.Packet.LINKREQUEST:`), which rewrite the LINKREQUEST's signalling bytes in place before forwarding so the responder's `Link.validate_request` (`RNS/Link.py:190-213` → `def validate_request(owner,`) sees the already-clamped value:
+When the responder emits an LRPROOF with signalling, the encoded `mtu` is simply the value that arrived in the LINKREQUEST (`link.mtu = Link.mtu_from_lr_packet(packet) or RNS.Reticulum.MTU` in `validate_request`, then `RNS/Link.py:477-482` → `def prove(self):`). The responder applies no clamp of its own. The clamping happens on the way: each transit relay rewrites the LINKREQUEST's signalling bytes before forwarding it (`RNS/Transport.py:2437-2465` → `if packet.packet_type == RNS.Packet.LINKREQUEST:`). For a LINKREQUEST that carries signalling:
 
 ```python
-path_mtu = Link.mtu_from_lr_packet(packet) or Reticulum.MTU
-nh_mtu   = receiving_interface.HW_MTU if AUTOCONFIGURE_MTU/FIXED_MTU else Reticulum.MTU
-if nh_mtu < path_mtu:
-    path_mtu = nh_mtu
-    clamped_signalling = Link.signalling_bytes(path_mtu, mode)
-    packet.data = packet.data[:-LINK_MTU_SIZE] + clamped_signalling
+path_mtu = Link.mtu_from_lr_packet(packet)              # value in the request
+ph_mtu   = packet.receiving_interface.HW_MTU            # previous hop (interface it came in on)
+nh_mtu   = outbound_interface.HW_MTU                    # next hop (interface it goes out on)
+if outbound_interface.HW_MTU == None:
+    strip the 3 signalling bytes                        # forwarded as a 64-byte request
+elif not outbound_interface.AUTOCONFIGURE_MTU and not outbound_interface.FIXED_MTU:
+    strip the 3 signalling bytes
+elif nh_mtu < path_mtu or (ph_mtu and ph_mtu < path_mtu):
+    path_mtu = min(nh_mtu, ph_mtu)
+    replace the signalling bytes with Link.signalling_bytes(path_mtu, mode)
 ```
 
-The clamp is rewritten **into the LINKREQUEST packet's data buffer in place** before that packet enters the responder's `Destination.receive` path, so the responder's eventual LRPROOF carries the clamped value, not the originally-requested one. The clamp also affects link_id derivation: `link_id_from_lr_packet` strips trailing signalling bytes before hashing (per §6.3), so this in-place rewrite doesn't change the link_id even though it does change the wire bytes.
+A LINKREQUEST without signalling is forwarded unchanged. If the clamp fires with `ph_mtu` unset (`None`), `min()` raises and upstream drops the request as a protocol violation ("Undecodable path MTU signalling bytes"); a relay whose receiving interface has `HW_MTU` set never hits this. The strip cases are §6.6.6's 64-byte form. Verified by `tools/verify_transport_paths.py`.
+
+Because each relay rewrites the bytes it forwards, the responder's eventual LRPROOF carries the clamped value, not the originally-requested one. The clamp also affects link_id derivation: `link_id_from_lr_packet` strips trailing signalling bytes before hashing (per §6.3), so this in-place rewrite doesn't change the link_id even though it does change the wire bytes.
 
 The initiator reads `confirmed_mtu` back via `mtu_from_lp_packet` during LRPROOF validation (`RNS/Link.py:516-519` → `if self.initiator and len(packet.data)`), accepts it as `link.mtu`, and the link's `mdu` (max data unit per packet for §3.1 link-derived Token traffic) is recomputed via `update_mdu()`.
 
@@ -2117,7 +2218,7 @@ def __update_keepalive(self):
 
 with constants `KEEPALIVE_MAX = 360s`, `KEEPALIVE_MIN = 5s`, `KEEPALIVE_MAX_RTT = 1.75s`, `STALE_FACTOR = 2`. The interval is `RTT × 205.7` clamped to `[5, 360]` seconds. Before the first RTT is measured (set in `validate_proof`), the link uses `KEEPALIVE = KEEPALIVE_MAX = 360s`.
 
-The watchdog (`Link.__watchdog_job`, line 712-782) fires on every active link. When `now >= last_inbound + keepalive` AND the local node is the **initiator**, it emits a KEEPALIVE:
+The watchdog (`RNS/Link.py:825` → `def __watchdog_job(self):`) runs on every link. On an `ACTIVE` link it takes `last_inbound` as the latest of the last inbound packet, the last proof received and the activation time (`:859` → `last_inbound = max(max(self.last_inbound, self.last_proof), activated_at)`). When `now >= last_inbound + keepalive` **or** `now >= last_outbound + keepalive`, and the local node is the **initiator** and has not sent a keepalive within the last `keepalive` seconds, it emits a KEEPALIVE (`:862-864` → `if now >= last_inbound + self.keepalive or now >= self.last_outbound + self.keepalive:`):
 
 ```python
 def send_keepalive(self):
@@ -2127,13 +2228,15 @@ def send_keepalive(self):
 
 Body is a single byte `0xFF` — the "ping" sentinel. **KEEPALIVE is NOT Token-encrypted** — `RNS/Packet.py` `pack()` puts `KEEPALIVE` in its not-encrypted branch alongside `RESOURCE`, `RESOURCE_PRF`, link `PROOF`, and `CACHE_REQUEST` (`self.ciphertext = self.data`, `Packet.py:211-214` → `elif self.context == Packet.KEEPALIVE:` in RNS 1.6.2). The wire body is the single sentinel byte in the clear — no IV, no ciphertext expansion, no HMAC.
 
-The **responder** receives this in `Link.receive` at `RNS/Link.py:1252-1256` → `elif packet.context == RNS.Packet.KEEPALIVE:` and answers with the "pong" sentinel (in 1.2.4 the body is `bytes([0xFE])`):
+The **responder** receives this in `Link.receive` at `RNS/Link.py:1252-1256` → `elif packet.context == RNS.Packet.KEEPALIVE:` and answers with the "pong" sentinel `0xFE`, but **only if it has sent nothing on the link for `keepalive` seconds** (`:1254` → `if time.time() >= self.last_outbound + self.keepalive:`):
 
 ```python
 elif packet.context == RNS.Packet.KEEPALIVE:
     if not self.initiator and packet.data == bytes([0xFF]):
-        keepalive_packet = RNS.Packet(self, bytes([0xFE]), context=RNS.Packet.KEEPALIVE)
-        keepalive_packet.send()
+        if time.time() >= self.last_outbound + self.keepalive:
+            keepalive_packet = RNS.Packet(self, bytes([0xFE]), context=RNS.Packet.KEEPALIVE)
+            keepalive_packet.send()
+            self.had_outbound(is_keepalive = True)
 ```
 
 So:
@@ -2141,13 +2244,15 @@ So:
 - **Pong** = responder → initiator, body `0xFE`.
 - Only the initiator originates KEEPALIVE traffic. The responder never spontaneously pings.
 
-Both sentinel bytes are arbitrary; what actually matters for keep-alive purposes is that *any* inbound traffic on the link refreshes `last_inbound` (the watchdog's anchor for staleness decisions). KEEPALIVE packets do **not** generate a PROOF receipt — the link-DATA proof path in `RNS/Link.py` `receive()` is gated on `packet.context == RNS.Packet.NONE` (`Link.py:1064` → `if packet.context == RNS.Packet.NONE:` in RNS 1.6.2), and KEEPALIVE takes its own branch at line 1130-1134. So a successful ping/pong exchange resets the staleness clock on **both** sides via the two-packet exchange itself: ping → pong (no pong-proof).
+Both sentinel bytes are arbitrary. What matters is that inbound link traffic refreshes `last_inbound`, the watchdog's anchor for staleness. There is one exception: an **initiator** discards an inbound `0xFF` KEEPALIVE before `last_inbound` is updated, so a ping sent *to* an initiator neither refreshes it nor gets a pong (`RNS/Link.py:1051` → `if not self.status == Link.CLOSED and not (self.initiator and packet.context == RNS.Packet.KEEPALIVE and packet.data == bytes([0xFF])):`). KEEPALIVE packets do **not** generate a PROOF receipt — the link-DATA proof path in `RNS/Link.py` `receive()` is gated on `packet.context == RNS.Packet.NONE` (`Link.py:1064` → `if packet.context == RNS.Packet.NONE:` in RNS 1.6.2), and KEEPALIVE takes its own branch (`:1252` → `elif packet.context == RNS.Packet.KEEPALIVE:`). A ping refreshes the responder's `last_inbound`, and a pong, when sent, refreshes the initiator's. No proof is generated for either.
 
-A clean-room responder MUST emit the pong on inbound `0xFF`; without it the initiator's watchdog will declare the link stale on the next cycle.
+A responder that has been sending other traffic does not pong: that traffic already refreshes the initiator's `last_inbound`. A clean-room responder MUST pong on inbound `0xFF` when it has sent nothing for `keepalive` seconds; without that, an idle link goes stale at the initiator. It MAY skip the pong otherwise, as upstream does. An initiator MUST NOT treat the absence of a pong as a failure while other link traffic is arriving.
+
+> ⚠️ **Spec correction (RNS 1.6.2 review).** This section previously showed the pong as unconditional, said *any* inbound traffic refreshes `last_inbound`, and required a pong on every `0xFF`. Upstream pongs only after `keepalive` seconds of responder silence, and an initiator ignores an inbound `0xFF` entirely.
 
 #### 6.7.2 STALE → CLOSED transition
 
-When `now >= last_inbound + stale_time` (= `2 × keepalive`), the watchdog moves the link from `ACTIVE` to `STALE` (line 753-755), then on its next pass emits a teardown packet and transitions to `CLOSED` (line 761-766):
+When `now >= last_inbound + stale_time` (= `2 × keepalive`, with `last_inbound` as in §6.7.1), the watchdog moves the link from `ACTIVE` to `STALE` and schedules its next pass `RTT × KEEPALIVE_TIMEOUT_FACTOR + STALE_GRACE` (= `RTT × 4 + 5` s) later (`RNS/Link.py:866-868` → `if now >= last_inbound + self.stale_time:`). Every watchdog sleep is capped at `WATCHDOG_MAX_SLEEP = 5` s (`:888` → `sleep_time = min(sleep_time, Link.WATCHDOG_MAX_SLEEP)`), and `RTT × 4 + 5` is never below 5, so **the grace window is 5 s**. Any link packet received in that window puts the link back to `ACTIVE` (`:1060` → `if self.status == Link.STALE: self.status = Link.ACTIVE`). Otherwise the next pass emits a teardown packet and moves to `CLOSED` (`:874-879` → `elif self.status == Link.STALE:`):
 
 ```python
 elif self.status == Link.STALE:
@@ -2160,11 +2265,11 @@ elif self.status == Link.STALE:
 
 `teardown_reason` is set to `Link.TIMEOUT` (constant value `0x01`) so the application's `link_closed_callback` can distinguish "the peer went dark" from "the peer cleanly closed".
 
-There is also an explicit-cleanup path: after a STALE-induced teardown the watchdog adds a final grace period of `RTT × KEEPALIVE_TIMEOUT_FACTOR + STALE_GRACE` (= `RTT × 4 + 5s`) at line 754 to allow a delayed reply to bring the link back into ACTIVE before final teardown — but in upstream RNS 1.6.2 the `STALE → CLOSED` transition runs immediately on the next watchdog pass without consulting that grace period. The grace constant lives in case a future revision restores the soft-stale window.
+A clean-room implementation should give a stale link the same 5 s grace before tearing it down, and should return it to `ACTIVE` on any inbound link packet during that window. An implementation that tears down at once can close links that an upstream peer would have kept.
 
 #### 6.7.3 LINKCLOSE (`context = 0xFC`)
 
-Either side can cleanly tear down a link by calling `Link.teardown()` (line 662-672), which sends a single LINKCLOSE packet and transitions the local state to `CLOSED`:
+Either side can cleanly tear down a link by calling `Link.teardown()` (`RNS/Link.py:774` → `def teardown(self):`), which sends a single LINKCLOSE packet and transitions the local state to `CLOSED`:
 
 ```python
 def __teardown_packet(self):
@@ -2176,7 +2281,7 @@ Wire form:
 - `packet_type = DATA (0)`, `context = 0xFC`, `dest_hash = link_id`.
 - Body is the **16-byte link_id**, Token-encrypted by the link's session key.
 
-The peer's receiver path at `RNS/Link.py:1149-1150` → `elif packet.context == RNS.Packet.LINKCLOSE:` calls `teardown_packet(packet)` (line 674-683):
+The peer's receiver path at `RNS/Link.py:1149-1150` → `elif packet.context == RNS.Packet.LINKCLOSE:` calls `teardown_packet(packet)` (`:787` → `def teardown_packet(self, packet):`):
 
 ```python
 def teardown_packet(self, packet):
@@ -2206,22 +2311,24 @@ After `link_closed()` (line 685-710) runs:
 | Constant | Hex | Meaning |
 |---|---|---|
 | `TIMEOUT` | `0x01` | Watchdog STALE → CLOSED transition. No LINKCLOSE was received. |
-| `INITIATOR_CLOSED` | `0x02` | This side is the responder; the initiator sent a LINKCLOSE. |
-| `DESTINATION_CLOSED` | `0x03` | This side is the initiator; the responder sent a LINKCLOSE. |
+| `INITIATOR_CLOSED` | `0x02` | The initiator closed the link. Set on the responder when the initiator's LINKCLOSE arrives, and on the initiator when it calls `teardown()` itself. |
+| `DESTINATION_CLOSED` | `0x03` | The responder closed the link. Set on the initiator when the responder's LINKCLOSE arrives, and on the responder when it calls `teardown()` itself. |
 | `STAMP_FAILURE` | `0x04` | RNS ≥ 1.6, initiator only. Generating the link-request stamp (§6.1.1) failed, timed out or was cancelled, so no LINKREQUEST was sent (`RNS/Link.py:348` → `self.teardown_reason = Link.STAMP_FAILURE`). |
 
-These are local-state values, not on the wire — the LINKCLOSE packet itself doesn't carry a reason code. The recipient just infers whether the close came from the other side based on whether they're initiator or responder.
+These are local-state values, not on the wire — the LINKCLOSE packet itself doesn't carry a reason code. Each side derives the reason from its own role: a local `teardown()` sets `INITIATOR_CLOSED` on an initiator and `DESTINATION_CLOSED` on a responder (`RNS/Link.py:782` → `if self.initiator: self.teardown_reason = Link.INITIATOR_CLOSED`), and a received LINKCLOSE sets the opposite. Both ends therefore agree on which side closed.
 
 #### 6.7.5 Receiver responsibilities (minimum)
 
 For a clean-room implementation that wants links to survive idle periods longer than a few seconds:
 
-1. Keep a per-link `last_inbound` timestamp updated on every inbound packet on the link (DATA, PROOF, KEEPALIVE — anything).
-2. On the **initiator** side, run a watchdog that emits a `0xFF` KEEPALIVE every `link.keepalive` seconds since `last_inbound`. Default `link.keepalive = 360s` is fine until you measure RTT.
-3. On the **responder** side, reply to every `0xFF` KEEPALIVE with a `0xFE` KEEPALIVE. Don't originate.
-4. On both sides, transition to `CLOSED` if `last_inbound + 2*keepalive` elapses with no traffic, AND emit a `LINKCLOSE` packet so the peer doesn't have to wait for its own watchdog to time out.
+1. Keep a per-link `last_inbound` timestamp updated on every inbound packet on the link, except that an initiator ignores an inbound `0xFF` KEEPALIVE (§6.7.1).
+2. On the **initiator** side, run a watchdog that emits a `0xFF` KEEPALIVE when `keepalive` seconds have passed since either `max(last_inbound, last_proof, activated_at)` or `last_outbound`, and no keepalive has been sent in the last `keepalive` seconds. Default `link.keepalive = 360s` is fine until you measure RTT.
+3. On the **responder** side, reply to a `0xFF` KEEPALIVE with a `0xFE` KEEPALIVE when nothing has been sent on the link for `keepalive` seconds. Don't originate.
+4. On both sides, move to `STALE` once `max(last_inbound, last_proof, activated_at) + 2*keepalive` passes with no traffic. Return to `ACTIVE` on any inbound link packet. If none arrives within the 5 s grace (§6.7.2), emit a `LINKCLOSE` so the peer doesn't have to wait for its own watchdog, and move to `CLOSED`.
 5. On every inbound `LINKCLOSE`, decrypt, verify body equals `link_id`, transition to `CLOSED`.
 6. On `CLOSED`, zero the session keys and cancel any in-progress Resources.
+
+§6.7.1–§6.7.4 are verified by `tools/verify_link_lifecycle.py`.
 
 #### 6.7.6 LINKIDENTIFY (`context = 0xFB`)
 
@@ -2251,9 +2358,10 @@ public_key(64) || signature(64)
 ```
 
 - `public_key` is the initiator's **full 64-byte Identity public key**
-  — the same `get_public_key()` that LINKREQUEST and announces use,
-  the concatenation of the Ed25519 verification key and the X25519
-  encryption key per §3.
+  — the same `get_public_key()` that announces carry (§1.1, §4.2):
+  the **X25519 encryption key (32) first, then the Ed25519
+  verification key (32)** (`RNS/Identity.py:1114` → `if self.pub_bytes and self.sig_pub_bytes: return self.pub_bytes+self.sig_pub_bytes`).
+  It is *not* the link's ephemeral LINKREQUEST keys.
 - `signature` is `identity.sign(link_id(16) || public_key(64))` — the
   signature is over the link_id concatenated with the public_key,
   NOT over `link_id` alone. The responder verifies with `public_key`
@@ -2345,7 +2453,13 @@ A receiver that gets a `msgtype` it didn't register raises `ChannelException(ME_
 
 Channel uses the standard §6.5 mandatory PROOF receipt mechanism for each message — every Channel DATA packet generates a PROOF, and the sender's `Channel` retries on timeout up to a per-packet limit. Reliability is the main reason to use Channel over plain Link DATA: the application doesn't need to implement its own retransmit logic.
 
-The receiver-side `Channel` uses a **sliding window** with the same window-growth dynamics as §10 Resources (`Channel.WINDOW = 2` initial, with rate-thresholded growth/shrink). Sequence numbers in the channel header let the receiver detect gaps and request retransmits; out-of-order arrivals are buffered until the gap fills.
+The receiver-side `Channel` uses a **sliding window** with the same window-growth dynamics as §10 Resources (`Channel.WINDOW = 2` initial, with rate-thresholded growth/shrink). The receiver never requests retransmits; there is no NACK. **Retransmission is entirely sender-side**, driven by the §6.5 proof:
+
+- Each envelope counts its transmissions, starting at 1 on the first send. If no proof arrives before the packet's timeout, the sender resends it and shrinks its window by one (`RNS/Channel.py:459-476` → `def _packet_timeout(self, packet: TPacket):`).
+- The timeout is `1.5^(tries−1) × max(RTT × 2.5, 0.025) × (len(tx_ring) + 1.5)` seconds (`:455-456` → `to = pow(1.5, tries - 1) * max(self._outlet.rtt*2.5, 0.025) * (len(self._tx_ring)+1.5)`).
+- When an envelope times out after `_max_tries = 5` transmissions, the sender **tears the whole link down** (`:232` → `self._max_tries = 5`, `:469` → `if envelope.tries >= self._max_tries: should_teardown = True`).
+
+On receive, sequence numbers order delivery: an envelope ahead of the next expected sequence, but within `WINDOW_MAX`, is buffered until the gap fills. One further ahead, or behind the next expected sequence (allowing for the 16-bit wrap), is dropped silently (`:357-369` → `if envelope.sequence < self._next_rx_sequence:`). The sender's retransmission fills the gap. The link proves every CHANNEL packet **before** the channel looks at its sequence, whatever the destination's proof strategy (`RNS/Link.py:1269-1277` → `elif packet.context == RNS.Packet.CHANNEL:`), so a sender sees an envelope as delivered even if the receiver then drops it as out of window.
 
 #### 6.8.5 When to use Channel vs the alternatives
 
@@ -2447,7 +2561,7 @@ A `path?` request itself is a regular DATA packet (verified by `tools/verify_pat
 
 ### 7.2 Responding to path requests
 
-**Every node — including non-transport leaf clients — that knows the requested target MUST respond by re-announcing.** This is the only way the requester learns a path back. If you implement only the "send a path request" half but not the "respond to incoming requests for our own destination" half, peers can never message you after the path expires (typically within minutes after your last announce).
+**Every node — including non-transport leaf clients — that knows the requested target MUST respond by re-announcing.** This is the only way the requester learns a path back. If you implement only the "send a path request" half but not the "respond to incoming requests for our own destination" half, peers can never message you once their cached path is evicted (as soon as 12 minutes after your last announce on a leaf that has not used it, §12.4.2).
 
 #### 7.2.1 Path-request packet parse rules
 
@@ -2643,7 +2757,7 @@ A minimal client may keep just the current ratchet privkey, accepting that the b
 
 ### 7.5 Periodic re-announce
 
-Transport node path tables expire entries after a few minutes. Clients should re-announce on a 5–15 minute cadence as a baseline so cached paths stay fresh. Without this, even peers who saw your initial announce will be unable to reach you after path TTLs lapse.
+A path that is in use lasts a long time: `PATH_TIMEOUT` is one week on most interfaces, shorter on access-point and roaming interfaces (§12.4.1). A path nobody has used yet is dropped much sooner, since RNS 1.6: after `UNUSED_PATH_LINGER` = 1.75 h on a transport node and `UNUSED_PATH_LINGER_LEAF` = 12 min on a leaf (§12.4.2). So a destination that announces once and is then contacted later can find its path already gone, on leaves first. Clients should re-announce periodically; a 5–15 minute cadence is a reasonable baseline. Peers that still lack a path fall back to a path request (§7.1).
 
 ### 7.6 `TCPServerInterface.OUT` is True by default in practice
 
@@ -2952,7 +3066,7 @@ So with the default `group_id = b"reticulum"`, default `multicast_address_type =
 | Port | Default | Use |
 |---|---|---|
 | `discovery_port` | `29716` (UDP) | Periodic discovery announces from each peer; receivers learn other peers' link-local IPv6 addresses by their incoming source addr. |
-| `unicast_discovery_port` | `discovery_port + 1` = `29717` | Per-interface unicast probes, used to disambiguate which physical interface a peer is on. |
+| `unicast_discovery_port` | `discovery_port + 1` = `29717` | **Reverse peering.** Every `reverse_peering_interval` each node unicasts its discovery token (§8.6.4) to every known peer on this port (`RNS/Interfaces/AutoInterface.py:404-405` → `if now > last_outbound+self.reverse_peering_interval:`). The receiver authenticates it exactly like a multicast token, so peering still works where multicast reaches only one direction. |
 | `data_port` | `42671` (UDP) | Once peers know each other's addresses, actual Reticulum packets flow as plain UDP datagrams between them on this port. |
 
 A clean-room implementation MUST listen on the discovery port for inbound multicast packets and the data port for inbound unicast packets, and emit periodic announces to the multicast address+port.
@@ -2964,15 +3078,26 @@ A clean-room implementation MUST listen on the discovery port for inbound multic
 | Constant | Value | Meaning |
 |---|---|---|
 | `ANNOUNCE_INTERVAL` | `1.6s` | Each AutoInterface emits a discovery announce on this cadence. |
-| `PEERING_TIMEOUT` | `22.0s` | A peer not heard from within this window is dropped. |
+| `PEERING_TIMEOUT` | `22.0s` | A peer not heard from within this window is dropped. ×1.25 on Android (`:151-152` → `if RNS.vendor.platformutils.is_android():`). |
+| `reverse_peering_interval` | `ANNOUNCE_INTERVAL × 3.25` = `5.2s` | Cadence of the unicast reverse-peering token to each known peer (§8.6.2) (`:147` → `self.reverse_peering_interval = self.announce_interval*3.25`). |
 | `PEER_JOB_INTERVAL` | `4.0s` | Cadence of the per-interface peer-management job (eviction, rediscovery). |
-| `MCAST_ECHO_TIMEOUT` | `6.5s` | If our own multicast emissions are not echoed back within this window on a given physical interface, the multicast routing on that interface is presumed broken. |
+| `MCAST_ECHO_TIMEOUT` | `6.5s` | An echo is our own token arriving back from one of our own link-local addresses. If none arrives within this window on a physical interface, that interface is flagged as having lost carrier. |
 
 The 1.6s + 22s pairing means a new node is discovered within ~1.6s of join (as soon as one announce cycle completes from any existing peer); a departing node is forgotten within ~22s of last contact. Both bounds are implementation-private, but a clean-room with radically different values may have visible interop quirks (peer flap if you announce too rarely; bandwidth waste if too often).
 
 #### 8.6.4 Discovery announce body format
 
-The discovery announce is a plain UDP datagram on the multicast address. The body is implementation-private — upstream uses a small msgpack blob containing the peer's `group_hash` (so peers from a different group on the same link don't accidentally peer), interface MTU, and an optional IFAC seal (Interface Authentication Code; if present, peers without the matching IFAC key reject the announce). Specific bytes of the discovery announce body aren't part of the wire spec for **Reticulum**; they're part of the wire spec for **AutoInterface peering**, and a clean-room AutoInterface implementation needs to mirror upstream's format. Read `AutoInterface.py::announce_handler` and `AutoInterface.peer_jobs` for the full layout.
+The discovery announce is a plain UDP datagram on the multicast address and discovery port. Its body is a **32-byte token**, nothing else: no MTU, no IFAC (`RNS/Interfaces/AutoInterface.py:504-507` → `def peer_announce(self, ifname):`):
+
+```
+token = SHA-256(group_id || link_local_address)     # 32 bytes
+```
+
+`link_local_address` is the sender's own link-local IPv6 address on that physical interface, as the UTF-8 text upstream uses for it (for example `fe80::1c2b:3cff:fe4d:5e6f`, without a `%ifname` suffix). The reverse-peering unicast (§8.6.2) carries the same token (`:490-493` → `def reverse_announce(self, ifname, peer_addr):`).
+
+The receiver takes the first 32 bytes and compares them with `SHA-256(group_id || source_address)`, computed from the datagram's own source address. It adds the sender as a peer only on a match (`:368-372` → `peering_hash = data[:RNS.Identity.HASHLENGTH//8]`). So the token proves group membership and binds it to the sending address; a node in a different group, or one replaying another node's token from its own address, is ignored. Bytes after the first 32 are ignored. A token from one of the receiver's own addresses counts as a multicast echo (§8.6.3), not a peer. Discovery packets are accepted only after the interface's initial peering wait of `ANNOUNCE_INTERVAL × 1.2` = 1.92 s (`:332` → `peering_wait = self.announce_interval*1.2`).
+
+A clean-room AutoInterface MUST send exactly this token. A different body, such as a msgpack blob, is never accepted by an upstream peer.
 
 #### 8.6.5 Once peers are discovered
 
@@ -2982,7 +3107,7 @@ Effective HW_MTU is `1196` bytes (`AutoInterface.HW_MTU`, line 44) — chosen to
 
 #### 8.6.6 IFAC integration
 
-If the AutoInterface is configured with an `ifac_identity` (out-of-band-shared key), every Reticulum packet on the data port is IFAC-sealed and unmasked using the standard Transport-level IFAC mechanism (`RNS/Transport.py:2075-2101` → `# If interface access`). Peers with mismatched IFAC keys can see each other's discovery announces but can't decode each other's data — a pragmatic privacy boundary on a shared LAN.
+If the AutoInterface is configured with `network_name` / `passphrase` (IFAC), every peer interface it spawns inherits the same IFAC settings (`RNS/Interfaces/AutoInterface.py:567-569` → `spawned_interface.ifac_size = self.ifac_size`), so every Reticulum packet on the data port carries an IFAC and is checked with the standard Transport-level mechanism (`RNS/Transport.py:2075-2101` → `# If interface access`). Discovery (§8.6.4) does not involve IFAC at all. So peers with mismatched IFAC settings still discover each other and exchange data datagrams, but each drops the other's packets.
 
 #### 8.6.7 Source map
 
@@ -2991,8 +3116,11 @@ If the AutoInterface is configured with an `ifac_identity` (out-of-band-shared k
 | `RNS/Interfaces/AutoInterface.py:43-72` → `class AutoInterface(Interface):` | Default ports, group_id, scope/address-type constants, intervals |
 | `RNS/Interfaces/AutoInterface.py:203-213` → `self.group_hash =` | Multicast address derivation from `SHA256(group_id)` |
 | `RNS/Interfaces/AutoInterface.py:108+` | Per-interface socket setup (multicast join, unicast bind) |
-| `RNS/Interfaces/AutoInterface.py::announce_handler` | Discovery announce emission |
-| `RNS/Interfaces/AutoInterface.py::peer_jobs` | Peer aging, multicast-echo loop, IFAC sealing |
+| `RNS/Interfaces/AutoInterface.py::peer_announce`, `::reverse_announce` | Discovery token emission (multicast, and reverse-peering unicast) |
+| `RNS/Interfaces/AutoInterface.py::discovery_handler` | Token check against the source address; echo detection |
+| `RNS/Interfaces/AutoInterface.py::peer_jobs` | Peer aging, reverse peering, multicast-echo timeout |
+
+Verified by `tools/verify_auto_interface.py` (no real sockets: a fake socket module records what is sent).
 
 ---
 
@@ -3044,9 +3172,9 @@ LoRa devices without an RTC will populate the LXMF `timestamp` field with second
 
 ### 9.7 Periodic re-announce is non-optional
 
-Even after a successful initial announce, paths in the mesh expire within minutes. Without a 5–15 minute re-announce loop, the second message any peer tries to send you will fail because the relay's path table has aged out. (See also §7.5.)
+A path does not live forever after one announce. Its TTL is long: `PATH_TIMEOUT` (1 week) on a default interface, 1 day in access-point mode, 6 hours in roaming mode (§12.4.1). But since RNS 1.6 a path that no traffic has used is evicted much sooner: after 1.75 h on a transport node and 12 min on a leaf (§12.4.2). A peer that learned your path but has not yet sent to you will usually have lost it by the time it does. It then needs a path request (§7.1) that you answer (§7.2), or a fresh announce from you. A periodic re-announce keeps paths present across the mesh. (See also §7.5.) Verified by `tools/verify_transport_paths.py`.
 
-There is **no upstream-mandated default** — `RNS/Reticulum.py:1211` → `if discovery_announce_interval ==` uses `6*60*60` (6 h) for interface-level *discovery* announces and `RNS/Transport.py:371` → `mgmt_announce_interval =` uses `2*60*60` (2 h) for transport-management announces, but those are not the cadence end-user destinations announce at. Sideband emits roughly every 30 minutes; the upstream manual recommends 30–60 minutes for a desktop client. Practical guidance for application destinations:
+There is **no upstream-mandated default** — `RNS/Reticulum.py:1211` → `if discovery_announce_interval ==` uses `6*60*60` (6 h) for interface-level *discovery* announces and `RNS/Transport.py:371` → `mgmt_announce_interval =` uses `2*60*60` (2 h) for transport-management announces, but those are not the cadence end-user destinations announce at. The upstream manual recommends 30–60 minutes for a desktop client. Practical guidance for application destinations:
 
 | Deployment | RECOMMENDED cadence |
 |---|---|
@@ -3118,6 +3246,8 @@ A **Resource** transfers a payload that exceeds the per-packet content limit of 
 
 The complete reference is `RNS/Resource.py` (1376 lines in RNS 1.6.2); `RNS/Packet.py:74-79` → `RESOURCE_ADV = 0x02` defines the context constants. This section describes the wire-level invariants a clean-room implementation must respect; many implementation choices (window sizing heuristics, watchdog timers, EIFR computation) are private and listed only when their absence would cause an interop break.
 
+The advertisement, hash, part, request, hashmap-update, proof and cancel formats in §10.2–§10.12 are verified by `tools/verify_resource_wire.py`, which drives real upstream transfers and recomputes every hash and ciphertext independently.
+
 ### 10.1 When Resource runs
 
 Three triggers in upstream:
@@ -3134,7 +3264,7 @@ Given input data and an `RNS.Link` in `ACTIVE` state (`RNS/Resource.py:251-490` 
 2. **Optional bz2 compression.** If `auto_compress` is true and the data fits within `auto_compress_limit` (default 64 MiB), the body is bz2-compressed and the `compressed` (`c`) flag is set. If compression doesn't shrink the data, the uncompressed form is sent and `c` is cleared.
 3. **Random hash prefix.** A 4-byte (`Resource.RANDOM_HASH_SIZE`) random hash is prepended to the (compressed-or-not) body — `Resource.py:413` → `self.data += RNS.Identity.get_random_hash()`/`417`, a fresh `RNS.Identity.get_random_hash()[:4]` call. This prefix is **not** the `r` field, and is **not** part of the `hash` / `expected_proof` input. It is a separate throwaway value that travels inside the encrypted blob; the receiver strips and discards it (§10.8 step 3). The advertisement's `r` field carries a *different* value — `self.random_hash`, generated by its own `get_random_hash()[:4]` call at `Resource.py:448` → `self.random_hash =` — which is the actual integrity-hash and hashmap salt.
 4. **Link encryption.** The full `random_hash || (compressed?) data` blob is encrypted using `link.encrypt(...)` — i.e. the link-derived Token form (§3.1), no ephemeral_pub prefix. The `encrypted` (`e`) flag is set.
-5. **Hash and proof material** (`Resource.py:448-451` → `self.random_hash =`). All three are computed over the **original uncompressed `plaintext`** — the caller's input, including any metadata prefix from step 1 (`Resource.py:265-271` → `packed_metadata = umsgpack.packb(metadata)`) — *not* the compressed body, and *not* the random-prefixed wire blob from step 3:
+5. **Hash and proof material** (`Resource.py:448-451` → `self.random_hash =`). All three are computed over the **uncompressed `plaintext`** of this segment: the 3-byte length and packed metadata from step 1 (first segment only), followed by the caller's data (`Resource.py:265-271` → `packed_metadata = umsgpack.packb(metadata)`, `:341` → `if self.has_metadata: data = self.metadata + resource_data`). It is *not* the bz2 body, and *not* the wire blob with the 4-byte prefix from step 3:
    - `random_hash = RNS.Identity.get_random_hash()[:4]` — the value the advertisement's `r` field carries.
    - `hash = SHA256(plaintext || random_hash)` (32 bytes)
    - `truncated_hash = hash[:16]`
@@ -3148,11 +3278,11 @@ Given input data and an `RNS.Link` in `ACTIVE` state (`RNS/Resource.py:251-490` 
    This is load-bearing in both directions, because **each side computes the part count from its own `sdu`** — the sender as `hashmap_entries = ⌈size / sdu⌉` (`:440` → `hashmap_entries =`) and the receiver as `total_parts = ⌈size / sdu⌉` (`:190` → `resource.total_parts =`). Both derive it from the same negotiated `link.mtu`, so they agree. A receiver that substitutes the fixed 464 disagrees with a 1064-MTU sender about how many parts exist *and* rejects every oversized part it receives. Nothing surfaces as an error — a part that cannot be placed is simply dropped — so the transfer makes no progress and times out looking like an unresponsive peer. See §10.4 for the quantities that behave the opposite way.
 7. **Hashmap.** Each part is fingerprinted to `MAPHASH_LEN = 4 bytes`. The full hashmap is `b"".join(map_hashes)`. **Hash collisions within the COLLISION_GUARD_SIZE = 2 × WINDOW_MAX + HASHMAP_MAX_LEN window are detected at construction time** — if two parts hash to the same 4-byte map_hash within that window, the random hash is regenerated and the whole hashmap is recomputed. Without this guard, the receiver can't disambiguate which part it just received from a part-request that named a colliding map_hash.
 
-After preparation: `total_parts = ceil(size / SDU)`; `total_size` includes metadata; `total_segments = ceil(total_size / MAX_EFFICIENT_SIZE)` where `MAX_EFFICIENT_SIZE = 1 MiB - 1 = 1_048_575`.
+After preparation: `total_parts = ceil(size / sdu)` (the per-link `sdu` from step 6, `size` the encrypted length); `total_size` includes metadata; `total_segments = ceil(total_size / MAX_EFFICIENT_SIZE)` where `MAX_EFFICIENT_SIZE = 1 MiB - 1 = 1_048_575`.
 
 ### 10.3 Wire packet contexts used during a Resource transfer
 
-All of these are sent on the established Link and use the Link's session key for encryption (or are unencrypted PROOF-type, depending on context):
+All of these are sent on the established Link. The packet layer encrypts ADV, REQ, HMU, ICL and RCL bodies with the Link's session key. It does **not** encrypt RESOURCE (0x01) parts: each part is a slice of the resource's own single Token (§10.6), so the packet layer passes it through as-is (`RNS/Packet.py:207` → `elif self.context == Packet.RESOURCE:`). RESOURCE_PRF is an unencrypted PROOF packet (`RNS/Packet.py:201` → `elif self.packet_type == Packet.PROOF and self.context == Packet.RESOURCE_PRF:`).
 
 | Context | Direction | Type | Body |
 |---|---|---|---|
@@ -3171,9 +3301,9 @@ The first packet in the transfer. Body is `umsgpack.packb(dict)` with these keys
 | Key | Type | Meaning |
 |---|---|---|
 | `t` | int | **Transfer size** — encrypted byte length on the wire |
-| `d` | int | **Data size** — original uncompressed plaintext byte length |
+| `d` | int | **Data size** — uncompressed byte length of the whole resource, including the metadata prefix. For a split resource this is the total across **all** segments, not this segment's size; every segment's advertisement carries the same value (`RNS/Resource.py:1317` → `self.d = resource.total_size`, `:300` → `self.total_size = data_size + self.metadata_size`) |
 | `n` | int | **Number of parts** in this segment |
-| `h` | bytes(32) | **Resource hash** — `SHA256(data || random_hash)` |
+| `h` | bytes(32) | **Resource hash** — `SHA256(plaintext || random_hash)`, where `plaintext` is this segment's uncompressed data including any metadata prefix (§10.2 step 5) |
 | `r` | bytes(4) | **Random hash** prefix |
 | `o` | bytes(32) | **Original hash** of the first segment (= `h` if single-segment) |
 | `i` | int | **Segment index** (1-based) |
@@ -3363,20 +3493,23 @@ Two interop traps:
 > chunk — each slice is missing the Token header bytes the
 > decrypt expects. This is a common implementer mistake and the
 > spec text "parts are link-encrypted" reads ambiguously enough
-> that several clean-room ports have made it. Verbatim from
-> `Resource.py:620-638` → `if self.req_resp_rtt_rate !=`:
+> that several clean-room ports have made it. The hashmap loop, from
+> `Resource.py:461` → `for i in range(0,hashmap_entries):` (collision
+> guard elided):
 >
 > ```python
-> for i in range(0, hashmap_entries):
->     data = self.data[i*self.sdu : (i+1)*self.sdu]   # slice ciphertext
->     map_hash = self.get_map_hash(data)              # hash the SLICE
->     part = RNS.Packet(link, data, context=RNS.Packet.RESOURCE)
->     part.pack()
->     self.hashmap += part.map_hash
->     self.parts.append(part)
+> for i in range(0,hashmap_entries):
+>     part_data = self.data[i*self.sdu:(i+1)*self.sdu]   # slice of the ciphertext
+>     map_hash = self.get_map_hash(part_data)            # hash the SLICE
+>     ...
+>         part = RNS.Packet(link, part_data, context=RNS.Packet.RESOURCE)
+>         part.pack()
+>         part.map_hash = map_hash
+>         self.hashmap += part.map_hash
+>         self.parts.append(part)
 > ```
 >
-> The body of each RESOURCE packet is `data` here — a raw slice of
+> The body of each RESOURCE packet is `part_data` here — a raw slice of
 > the already-encrypted `self.data`. No re-encryption.
 
 ### 10.7 RESOURCE_HMU — hashmap update
@@ -3475,7 +3608,12 @@ Either side can cancel; the body is just `resource_hash(32)`:
 - **`RESOURCE_ICL (0x06)`** — initiator cancel. Sent when the initiator decides to abort (e.g. the user kills the upload, the link MTU shrinks below the resource's pre-packed parts, the watchdog gives up after `MAX_RETRIES = 16`).
 - **`RESOURCE_RCL (0x07)`** — receiver reject / cancel. Sent on advertisement reject (`Resource.reject(adv_packet)`, `Resource.py:157-166` → `def reject(advertisement_packet):` in RNS 1.6.2, e.g. resource too large per app callback) and — since RNS 1.3.9 — on any receiver-side abort while the link is still active (`Resource.cancel()` receiver branch, `Resource.py:1136` → `cancel_packet = RNS.Packet(self.link, self.hash, context=RNS.Packet.RESOURCE_RCL)`). Before 1.3.9 only the reject path put RCL on the wire; a mid-transfer receiver abort was silent. Inbound RCL handling has existed on both sides throughout (`Link.py:1243` → `elif packet.context == RNS.Packet.RESOURCE_RCL:`).
 
-Either form transitions the resource to `FAILED`, releases the parts, and notifies the link's resource-concluded callback.
+The side that cancels sets its own resource to `FAILED (0x07)`. The two inbound cases differ:
+
+- **ICL at the receiver.** The receiver calls `resource.cancel()` on the matching incoming resource (`Link.py:1234` → `elif packet.context == RNS.Packet.RESOURCE_ICL:`). That is the receiver branch of `cancel()`: status `FAILED`, and while the link is active it **answers with an RCL** (`Resource.py:1136` → `cancel_packet = RNS.Packet(self.link, self.hash, context=RNS.Packet.RESOURCE_RCL)`). The initiator has already dropped the resource from its outgoing list, so it ignores that RCL.
+- **RCL at the initiator.** The initiator calls `Resource._rejected` on the matching outgoing resource. Status becomes `REJECTED (0x09)`, not `FAILED` (`Resource.py:1151` → `self.status = Resource.REJECTED`). It sends nothing back.
+
+In every case the resource is removed from the link's resource list and the resource's callback runs, so an application can tell a peer rejection (`REJECTED`) from a local or initiator-side abort (`FAILED`).
 
 ### 10.10 Sliding window and rate adaptation
 
@@ -3572,9 +3710,9 @@ Encryption layering is **outermost** — the wire bytes look like:
 wire_blob           = prefix(4) || maybe_compressed       # the body that gets encrypted
 prefix              = fresh get_random_hash()[:4]         # NOT `r`; receiver strips & discards
 maybe_compressed    = compressed_body iff `c` flag, else uncompressed
-parts[i]            = link.encrypt(wire_blob)[i*SDU : (i+1)*SDU]   # encrypt whole, then slice
+parts[i]            = link.encrypt(wire_blob)[i*sdu : (i+1)*sdu]   # encrypt whole, then slice; sdu is per-link (§10.2 step 6)
 
-hash                = SHA256(uncompressed_body || random_hash)    # integrity; random_hash = adv `r`
+hash                = SHA256(plaintext || random_hash)            # plaintext = metadata prefix || data, uncompressed; random_hash = adv `r`
 ```
 
 Critically, **the link encryption is applied to the WHOLE concatenated data first, then sliced into parts** — not to each part individually. This means part boundaries don't align with cipher block boundaries; a missing part can't be decrypted in isolation. The receiver must accumulate all parts before calling `link.decrypt()` (`Resource.py:689-692` → `def assemble(self):`).
@@ -3612,7 +3750,7 @@ This section specifies the wire bytes; the application-layer paths (e.g. NomadNe
 
 ### 11.1 Wire form — REQUEST (initiator → server)
 
-`RNS/Link.py::request` line 473-511. After an active Link is established (§6), the initiator builds:
+`RNS/Link.py:585-622` → `def request(self, path, data=None, response_callback=None, failed_callback=None, progress_callback=None,`. After an active Link is established (§6), the initiator builds:
 
 ```python
 request_path_hash = SHA256(path.encode("utf-8"))[:16]
@@ -3663,11 +3801,11 @@ The msgpack array layout:
 > type, and every NomadNet `Node.py::serve_page` / LXMF `LXMRouter.__get_handler`
 > drops the request silently with no error response.
 
-For single-packet REQUESTs, `request_id = SHA-256(packet.get_hashable_part())[:16]` — i.e. the 16-byte truncation of the **packet hash**, computed over the on-the-wire bytes (low nibble of flags || `raw[2:]` for HEADER_1 / `raw[18:]` for HEADER_2). NOT a hash of the inner plaintext or of the msgpack-encoded `packed_request` blob. The server side at `Link.handle_request:1286` literally calls `packet.getTruncatedHash()`. Both sides MUST hash the same bytes to match. For Resource REQUESTs the request_id is carried explicitly in the advertisement's `q` field (§10.4) and the initiator MUST set it to the truncated `SHA-256(packed_request)[:16]` of the inner plaintext per `RNS/Link.py::request` line 504 (Resource path uses the plaintext-hash form because there is no single packet to hash). The receiver uses this id to correlate the inbound RESPONSE with this REQUEST.
+For single-packet REQUESTs, `request_id = SHA-256(packet.get_hashable_part())[:16]` — i.e. the 16-byte truncation of the **packet hash**, computed over the on-the-wire bytes (low nibble of flags || `raw[2:]` for HEADER_1 / `raw[18:]` for HEADER_2). NOT a hash of the inner plaintext or of the msgpack-encoded `packed_request` blob. The server side computes it in the REQUEST branch of `Link.__receive` (`RNS/Link.py:1118` → `request_id = packet.getTruncatedHash()`) and passes it to `handle_request`. Both sides MUST hash the same bytes to match. For Resource REQUESTs the request_id is carried explicitly in the advertisement's `q` field (§10.4) and the initiator MUST set it to the truncated `SHA-256(packed_request)[:16]` of the inner plaintext per `RNS/Link.py:616` → `request_id = RNS.Identity.truncated_hash(packed_request)` (Resource path uses the plaintext-hash form because there is no single packet to hash). The receiver uses this id to correlate the inbound RESPONSE with this REQUEST.
 
 ### 11.2 Wire form — RESPONSE (server → initiator)
 
-`RNS/Link.py::handle_request` line 804-856. The server's response generator returns a value, and the dispatcher picks the wire form by size:
+`RNS/Link.py:917-968` → `def handle_request(self, request_id, unpacked_request):`. The server's response generator returns a value, and the dispatcher picks the wire form by size:
 
 ```python
 packed_response = umsgpack.packb([request_id, response])
@@ -3685,7 +3823,7 @@ else:
 | Link DATA packet, `context = RESPONSE (0x0A)`, body = `umsgpack([request_id, response])` | response fits in `link.mdu` |
 | Resource transfer, `request_id` field set, `is_response = True` (advertisement flag `p`) | response too large |
 
-The `request_id` in element [0] of the response msgpack lets the initiator match the response to the original outbound REQUEST in `Link.pending_requests` even when several requests are in flight on the same Link (`Link.handle_response` line 857-884).
+The `request_id` in element [0] of the response msgpack lets the initiator match the response to the original outbound REQUEST in `Link.pending_requests` even when several requests are in flight on the same Link (`RNS/Link.py:970-996` → `def handle_response(self, request_id, response_data, response_size, response_transfer_size, metadata=None, update_sizes=False, check_size=False):`).
 
 > **Security: initiators MUST verify element [0].** The request_id
 > check isn't decorative — without it, a misbehaving or compromised
@@ -3697,8 +3835,8 @@ The `request_id` in element [0] of the response msgpack lets the initiator match
 > as soon as it adds link reuse, partials, or any kind of pipelining
 > the bug becomes a silent confused-deputy.
 >
-> **Compute `expected_id` correctly.** Server-side
-> `Link.handle_request:1286` is:
+> **Compute `expected_id` correctly.** Server-side,
+> the REQUEST branch of `Link.__receive` (`RNS/Link.py:1118`) does:
 >
 > ```python
 > request_id = packet.getTruncatedHash()
@@ -3725,18 +3863,24 @@ The `request_id` in element [0] of the response msgpack lets the initiator match
 
 #### File responses
 
-If the server's response generator returns a `(file_handle, metadata)` tuple, the response goes out as a Resource carrying the file's bytes with optional msgpack metadata in the Resource advertisement's `metadata` slot — `RNS/Link.py:949-959` → `file_handle = None`:
+If the server's response generator returns a list or tuple whose first element is exactly an `io.BufferedReader` (a subclass does not count), optionally followed by metadata, the response goes out as a Resource carrying the file's bytes with optional msgpack metadata in the Resource advertisement's `metadata` slot — `RNS/Link.py:948-959` → `file_response = False`:
 
 ```python
-if type(response) == tuple and isinstance(response[0], io.BufferedReader):
-    file_handle = response[0]
-    metadata    = response[1] if len(response) > 1 else None
-    response_resource = RNS.Resource(file_handle, link,
-                                     metadata=metadata, request_id=request_id,
-                                     is_response=True, auto_compress=auto_compress)
+file_response = False
+file_handle   = None
+if type(response) == list or type(response) == tuple:
+    metadata = None
+    if len(response) > 0 and type(response[0]) == io.BufferedReader:
+        if len(response) > 1: metadata = response[1]
+        file_handle = response[0]
+        file_response = True
+
+if response != None:
+    if file_response:
+        response_resource = RNS.Resource(file_handle, self, metadata=metadata, request_id = request_id, is_response = True, auto_compress=auto_compress)
 ```
 
-This is how NomadNet ships large pages with attached MIME-type / size hints — the file goes through the §10 Resource pipeline; the metadata hits the advertisement's `m` slot reserved for the resource hashmap **but** also gets a separate metadata-prefix slot per §10.2 step 1 (the 3-byte length-prefixed msgpack-packed metadata blob inserted before the random_hash).
+This is how NomadNet ships large pages with attached MIME-type / size hints — the file goes through the §10 Resource pipeline, and the metadata travels inside the resource data as the §10.2 step 1 metadata prefix (3-byte length, then the msgpack-packed metadata), signalled by the `x` flag in the advertisement. It is not in the `m` field, which is the hashmap.
 
 ### 11.3 Path hash collision avoidance
 
@@ -3756,9 +3900,11 @@ Registered via `Destination.register_request_handler(path, response_generator, a
 
 | Mode | Constant | Effect |
 |---|---|---|
-| `ALLOW_NONE` | `0x00` | Reject every request (handler is a stub for testing). |
-| `ALLOW_LIST` | `0x01` | Accept iff the requester has identified themselves on the link (via `link.identify(identity)`) AND their identity_hash is in `allowed_list`. |
-| `ALLOW_ALL` | `0x02` | Accept any request that arrives on this Link, regardless of caller identity. |
+| `ALLOW_NONE` | `0x00` | Reject every request. This is the **default** when `register_request_handler` is called without `allow=` (`RNS/Destination.py:498` → `def register_request_handler(self, path, response_generator = None, allow = ALLOW_NONE, allowed_list = None, auto_compress = True):`), so a handler registered without it never answers. |
+| `ALLOW_ALL` | `0x01` | Accept any request that arrives on this Link, regardless of caller identity. |
+| `ALLOW_LIST` | `0x02` | Accept iff the requester has identified themselves on the link (via `link.identify(identity)`, §6.7.6) AND their identity_hash is in `allowed_list`. |
+
+Values from `RNS/Destination.py:76-78` → `ALLOW_NONE = 0x00`. Earlier revisions of this table had `ALLOW_ALL` and `ALLOW_LIST` swapped.
 
 `Link.identify(identity)` runs `LINKIDENTIFY (context = 0xFB)` packets; this is how the requester proves which long-term identity is making the request without re-running a fresh Link handshake. Most public NomadNet pages use `ALLOW_ALL`; private pages and propagation-node operator commands use `ALLOW_LIST`.
 
@@ -4080,7 +4226,7 @@ the relay rewrites the wire bytes according to `path_table[dest][HOPS]` and re-t
 
 #### 12.2.1 `remaining_hops > 1` — forward as HEADER_2
 
-Increment hops (already done by `Transport.preprocess_inbound` line 1800), replace the transport_id with the next-hop transport_id from the path table, keep the rest of the packet:
+Increment hops (already done on ingress, `RNS/Transport.py:2114` → `packet.hops += 1`), replace the transport_id with the next-hop transport_id from the path table, keep the rest of the packet:
 
 ```
 new_raw = packet.raw[0:1]                        # flags byte unchanged
@@ -4104,21 +4250,23 @@ new_raw += packet.raw[18:]                       # original dest_hash + ctx + bo
 
 This is the inverse of the §2.3 originator HEADER_1→HEADER_2 conversion: the relay strips the transport_id when the packet has reached its last hop.
 
+The mask `0x0F` (`0b00001111` upstream) keeps only `destination_type` and `packet_type`. It clears `context_flag` (bit 5, `0x20`) as well as the header and transport bits (`RNS/Transport.py:2412` → `new_flags = (RNS.Packet.HEADER_1) << 6 | (Transport.BROADCAST) << 4 | (packet.flags & 0b00001111)`). §2.3's HEADER_1→HEADER_2 conversion uses the same mask. In RNS 1.6.2 only announces set `context_flag`, and announces never take this path, so nothing upstream sends loses information. A non-announce packet with `context_flag = 1` would arrive with it cleared, so a design MUST NOT carry meaning in `context_flag` on packets that may be forwarded. The packet hash is unaffected: it is computed over `flags & 0x0F` anyway (§6.3).
+
 #### 12.2.3 `remaining_hops == 0` — local destination, just bump hops
 
 The destination is registered on the relay itself (it's both our path-table next-hop AND a local destination). Just increment hops and pass through unchanged for local processing — the standard `Destination.receive` path takes over from there.
 
 #### 12.2.4 LINKREQUEST forwarding extras
 
-When the forwarded packet is a `LINKREQUEST`, the relay also writes a `link_table` entry keyed by the link_id (computed via §6.3's `link_id_from_lr_packet`). Entry contents, ten fields since RNS 1.6 (`RNS/Transport.py:2467-2477` → `link_entry = [ now,`):
+When the forwarded packet is a `LINKREQUEST`, the relay also writes a `link_table` entry keyed by the link_id (computed via §6.3's `link_id_from_lr_packet`). Entry contents, ten fields since RNS 1.6 (`RNS/Transport.py:2467-2477` → `link_entry = [ now,`; index names `:5165` → `IDX_LT_NH_TRID   = 1`, `:5169` → `IDX_LT_HOPS      = 5`):
 
 ```
 [ now,                            # 0  IDX_LT_TIMESTAMP
-  next_hop,                       # 1  IDX_LT_NH_ID — next-hop transport_id
+  next_hop,                       # 1  IDX_LT_NH_TRID — next-hop transport_id
   outbound_interface,             # 2  IDX_LT_NH_IF
   remaining_hops,                 # 3  IDX_LT_REM_HOPS
   packet.receiving_interface,     # 4  IDX_LT_RCVD_IF
-  packet.hops,                    # 5  IDX_LT_TAKEN_HOPS
+  packet.hops,                    # 5  IDX_LT_HOPS — hops taken so far
   packet.destination_hash,        # 6  IDX_LT_DSTHASH
   False,                          # 7  IDX_LT_VALIDATED
   proof_timeout,                  # 8  IDX_LT_PROOF_TMO
@@ -4127,7 +4275,12 @@ When the forwarded packet is a `LINKREQUEST`, the relay also writes a `link_tabl
 
 This entry is what lets the relay forward the eventual LRPROOF back to the initiator on the reverse path (§12.5) and forward subsequent Link DATA in both directions.
 
-The relay also performs the §6.6 MTU clamp at this point: if the LINKREQUEST carries signalling and the next-hop interface's HW_MTU is smaller than the requested value, the signalling bytes in `new_raw` are rewritten in place with the clamped MTU before transmission.
+The relay also handles §6.6 link MTU signalling at this point, when the LINKREQUEST carries it (`RNS/Transport.py:2447` → `if outbound_interface.HW_MTU == None:`):
+
+- If the next-hop interface has no `HW_MTU`, or supports neither MTU autoconfiguration nor a fixed MTU, the relay **strips** the 3 signalling bytes from `new_raw`, so the link falls back to the base MTU (§6.6.6).
+- Otherwise, if the **next-hop or the previous-hop** interface's `HW_MTU` is below the requested MTU, the relay rewrites the signalling bytes with `min(nh_mtu, ph_mtu)`, the smaller of the two interfaces (`:2456` → `if nh_mtu < path_mtu or (ph_mtu and ph_mtu < path_mtu):`). If the rewrite fails, the LINKREQUEST is dropped and counted as a protocol violation on the receiving interface.
+
+§12.2.1–§12.2.5 are verified by `tools/verify_transport_paths.py`.
 
 #### 12.2.5 Non-LINKREQUEST DATA — reverse_table entry
 
@@ -4172,11 +4325,11 @@ The cap is per-interface, not global — a relay with multiple interfaces budget
 
 #### 12.3.3 Path-response announces don't rebroadcast
 
-`packet.context == PATH_RESPONSE` short-circuits the rebroadcast branch (line 2351). Path-response announces travel back along the reverse path from the responder to the requester (see §7.2 and `flows/path-discovery.md`), and the relay's job is to forward them on a single specific interface (`attached_interface`), not re-broadcast to the whole mesh. Mishandling this would multiply path-response traffic by the relay fanout.
+`packet.context == PATH_RESPONSE` short-circuits the rebroadcast branch (`RNS/Transport.py:2722` → `if (RNS.Reticulum.transport_enabled() or is_from_local_client) and packet.context != RNS.Packet.PATH_RESPONSE:`). Path-response announces travel back along the reverse path from the responder to the requester (see §7.2 and `flows/path-discovery.md`), and the relay's job is to forward them on a single specific interface (`attached_interface`), not re-broadcast to the whole mesh. Mishandling this would multiply path-response traffic by the relay fanout.
 
 ### 12.4 Path table management
 
-`Transport.path_table[destination_hash]` entry shape (`RNS/Transport.py:5137-5143` → `IDX_PT_TIMESTAMP =`):
+`Transport.path_table[destination_hash]` entry shape (`RNS/Transport.py:5137-5143` → `IDX_PT_TIMESTAMP =`; written at `:2851` → `path_table_entry = [now, received_from, announce_hops, expires, random_blobs, packet.receiving_interface, packet.packet_hash, path_used]`). Field 6 holds only the announce's packet hash; the announce itself is fetched from the packet cache by that hash when it must be resent (`:4026` → `packet = Transport.get_cached_packet(Transport.path_table[destination_hash][IDX_PT_PACKET], packet_type="announce")`):
 
 ```
 [ timestamp,                # 0  IDX_PT_TIMESTAMP — when last refreshed
@@ -4185,7 +4338,7 @@ The cap is per-interface, not global — a relay with multiple interfaces budget
   expires,                  # 3  IDX_PT_EXPIRES — unix-seconds eviction time
   random_blobs,             # 4  IDX_PT_RANDBLOBS — sliding window of recent blobs
   receiving_interface,      # 5  IDX_PT_RVCD_IF — interface to forward on
-  packet,                   # 6  IDX_PT_PACKET — cached announce packet for path-? response
+  packet_hash,              # 6  IDX_PT_PACKET — 32-byte packet_hash of the announce, not the packet
   used ]                    # 7  IDX_PT_USED — last time traffic used this path, 0 = never (RNS >= 1.6)
 ```
 
@@ -4234,9 +4387,11 @@ A relay also evicts path entries whose underlying interface has been removed (`r
 > week. A sender that relies on an old cached path gets a path miss, and the
 > §7.1 path request it triggers is the intended recovery.
 
+The TTLs and eviction rules in §12.4.1–§12.4.2 are verified by `tools/verify_transport_paths.py`.
+
 #### 12.4.3 Persistence
 
-If `[reticulum] persist_paths = Yes`, the path_table is serialized to `{storagepath}/paths` (a pickled dict in upstream RNS) so it survives restarts. The repeater repo's `pre_build.py` adds a "skip redundant path writes" patch to avoid hammering the on-board flash on nRF52 — for clean-room implementations, the persistence cadence is implementation-private.
+If `[reticulum] persist_paths = Yes`, the path_table is serialized to `{storagepath}/paths` (a pickled dict in upstream RNS) so it survives restarts. The persistence cadence is implementation-private; an implementation on flash storage may skip redundant writes.
 
 ### 12.5 Reverse-table link transport
 
@@ -4641,7 +4796,7 @@ A client running on a constrained device (less RAM, slower CPU) can scale all of
 | Announces validate locally but upstream peers reject as "Destination mismatch" | §1.2 — `name_hash` recipe wrong; the `identity=None` branch of `expand_name` does NOT include the identity hex in the hash input | `tools/verify_destination_hash.py` |
 | Upstream announces with ratchets get rejected by my validator | §4.5 step 1 — body parser didn't branch on `context_flag` bit; ratchet-bearing announces shift `signature` 32 bytes deeper | §4.5 step 1 |
 | First contact with a peer works, but path table never refreshes from a Python source after a microReticulum announce arrives | §4.1 / §9.10 — microReticulum emits 10 fully-random bytes for `random_hash` instead of 5-random + 5-uint40-timestamp. Python receivers parse `random_hash[5:10]` as far-future and lock the path against fresher Python announces | §9.10 |
-| Periodic re-announce works locally but peers can't reach me after a few minutes | §7.5 / §9.7 — re-announce loop isn't running. Transit relays evict path entries within minutes regardless of TTL | §9.7 |
+| Periodic re-announce works locally but peers can't reach me after a few minutes | §7.5 / §9.7 — re-announce loop isn't running, or path requests for your destination go unanswered. Since RNS 1.6, paths no traffic has used are evicted after 12 min on a leaf and 1.75 h on a transport node, well before the TTL (§12.4.2) | §9.7 |
 | Announces propagate fine but my client populates its contact list with itself | §9.5 / §4.5 step 8 — self-announce echo. Filter `dest_hash == our_dest_hash` before ingesting any inbound announce | §4.5 step 8 |
 
 ### Token crypto / opportunistic LXMF
@@ -4801,7 +4956,7 @@ A device that boots with no clock at all (`time.time()` returns a small integer,
 - ❌ **Issuing LXMF tickets** doesn't work — the expiry timestamp in `FIELD_TICKET` is meaningless without wall time. Don't issue tickets; rely on PoW stamps.
 - ❌ **Sending propagated LXMF with ticket-based stamp shortcuts** doesn't work for the same reason.
 
-A single one-time clock sync (BLE config, web flasher, manual button-press at known time, GPS, `rnstatus` peer query) flips most of the ⚠️ items to ✅. The repeater repo's BLE config protocol can carry a clock value in the connection handshake; that's the simplest fix.
+A single one-time clock sync (BLE config, web flasher, manual button-press at known time, GPS, `rnstatus` peer query) flips most of the ⚠️ items to ✅.
 
 ### 15.7 Source map
 
@@ -4848,8 +5003,8 @@ Embedded clean-room implementations need to know up front which data structures 
 
 | Structure | Cap | Where |
 |---|---|---|
-| `Interface.held_announces` | `Interface.MAX_HELD_ANNOUNCES = 256` | §4.5 step 8 |
-| `Interface.announce_queue` | `Reticulum.MAX_QUEUED_ANNOUNCES` (default ~64; configurable) | §12.3.1 |
+| `Interface.held_announces` | `Interface.MAX_HELD_ANNOUNCES = 64` (`RNS/Interfaces/Interface.py:71` → `MAX_HELD_ANNOUNCES  = 64`; config `ic_max_held_announces`) | §4.5 step 8 |
+| `Interface.announce_queue` | `Reticulum.MAX_QUEUED_ANNOUNCES = 4096` (`RNS/Reticulum.py:112` → `MAX_QUEUED_ANNOUNCES = 4096`) | §12.3.1 |
 | `Interface.ia_freq_deque` (incoming announce rate) | `Interface.IA_FREQ_SAMPLES` rolling sliding window | §13.1 |
 | `Interface.oa_freq_deque` (outgoing announce rate) | `Interface.OA_FREQ_SAMPLES` rolling sliding window | §13.1 |
 
