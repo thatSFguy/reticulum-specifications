@@ -343,7 +343,7 @@ def main():
     verify_announce_emit_bound(dest)
     verify_announce_ingress_bound(dest)
 
-    print("PASS: all §2.2 / §4.5 ingress-bound checks")
+    print("ALL PASS")
     return 0
 
 

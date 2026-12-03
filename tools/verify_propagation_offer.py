@@ -40,6 +40,7 @@ Exit code 0 on PASS, non-zero on FAIL.
 from __future__ import annotations
 
 import hashlib
+import atexit
 import os
 import shutil
 import sys
@@ -107,6 +108,9 @@ def main():
         receiver_identity = RNS.Identity()
         offerer_identity  = RNS.Identity()
         router = LXMRouter(identity=receiver_identity, storagepath=store_dir)
+        # The store is deleted at the end, so skip LXMF's save-on-exit hook; it also raises
+        # on this router at interpreter exit (propagation_destination is None).
+        atexit.unregister(router.exit_handler)
         router.propagation_node = True
         router.messagepath      = os.path.join(store_dir, "messagestore")
         os.makedirs(router.messagepath, exist_ok=True)
@@ -226,6 +230,7 @@ def main():
     finally:
         try: RNS.Reticulum.exit_handler()
         except Exception: pass
+        sys.stdout, sys.stderr = sys.__stdout__, sys.__stderr__  # exit_handler detaches stdout
         shutil.rmtree(store_dir, ignore_errors=True)
         shutil.rmtree(cfg_dir, ignore_errors=True)
 

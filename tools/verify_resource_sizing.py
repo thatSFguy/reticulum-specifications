@@ -243,7 +243,7 @@ def main() -> None:
     verify_stamp_cost_range()
     verify_reader_does_not_validate()
     print()
-    print("PASS")
+    print("ALL PASS")
 
 
 if __name__ == "__main__":

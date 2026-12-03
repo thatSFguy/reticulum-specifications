@@ -199,7 +199,7 @@ def main() -> None:
     verify_no_unknown_field_constants()
     verify_pn_announce_metadata()
     print()
-    print("PASS")
+    print("ALL PASS")
 
 
 if __name__ == "__main__":

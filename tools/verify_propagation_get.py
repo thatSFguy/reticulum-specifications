@@ -28,6 +28,7 @@ Exit code 0 on PASS, non-zero on FAIL.
 
 from __future__ import annotations
 
+import atexit
 import os
 import shutil
 import sys
@@ -66,6 +67,9 @@ def main():
     store_dir = tempfile.mkdtemp(prefix="lxmf-verify-pnget-")
     try:
         router = LXMRouter(storagepath=store_dir)
+        # The store is deleted at the end, so skip LXMF's save-on-exit hook; it also raises
+        # on this router at interpreter exit (propagation_destination is None).
+        atexit.unregister(router.exit_handler)
 
         # Stand the router up as a propagation node without starting its
         # announce/sync jobs: the two handlers under test read only
@@ -162,6 +166,7 @@ def main():
     finally:
         try: RNS.Reticulum.exit_handler()
         except Exception: pass
+        sys.stdout, sys.stderr = sys.__stdout__, sys.__stderr__  # exit_handler detaches stdout
         shutil.rmtree(store_dir, ignore_errors=True)
         shutil.rmtree(cfg_dir, ignore_errors=True)
 

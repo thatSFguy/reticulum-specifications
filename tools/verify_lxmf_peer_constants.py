@@ -159,7 +159,7 @@ def main() -> None:
     verify_paths("lxmf.propagation.control request paths (ALLOW_LIST)", EXPECTED_CONTROL_PATHS)
     verify_no_unknown_constants()
     print()
-    print("PASS")
+    print("ALL PASS")
 
 
 if __name__ == "__main__":
