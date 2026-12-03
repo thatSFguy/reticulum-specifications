@@ -59,17 +59,18 @@ The dual `payload` packing (once for the hash, then again with optional `stamp` 
 
 ### 4. Path preamble (conditional)
 
-`LXMF/LXMRouter.py::handle_outbound`, line 1746-1795 (verified by [`../tools/verify_path_request.py`](../tools/verify_path_request.py)):
+`LXMF/LXMRouter.py::handle_outbound` (verified by [`../tools/verify_path_request.py`](../tools/verify_path_request.py)):
 
 ```python
 if not RNS.Transport.has_path(destination_hash) and lxmessage.method == LXMessage.OPPORTUNISTIC:
-    RNS.Transport.request_path(destination_hash)
-    lxmessage.next_delivery_attempt = time.time() + LXMRouter.PATH_REQUEST_WAIT
+    self.request_path(destination_hash)        # LXMF's debounced wrapper
+    self.schedule_attempt(lxmessage, destination_hash, path_request=True)
+    unknown_path_requested = True
 ```
 
-Only fires when **no entry exists** in `Transport.path_table`. Stale-but-present entries are not refreshed by this preamble — they are evicted by the periodic `stale_paths` accumulator in `RNS/Transport.py:780+`, after which the next outbound attempt rediscovers the unknown-path branch and triggers `request_path`. The path-request packet itself (well-known dest hash `6b9f66014d9853faab220fba47d02761`, payload `target_dest_hash || [transport_id ||] tag`) is described in SPEC.md §7.1.
+Only fires when **no entry exists** in `Transport.path_table`. Stale-but-present entries are not refreshed by this preamble — they are evicted by the periodic `stale_paths` accumulator in `Transport.jobs` (`RNS/Transport.py::jobs` → `stale_paths = []`), after which the next outbound attempt rediscovers the unknown-path branch and triggers `request_path`. The path-request packet itself (well-known dest hash `6b9f66014d9853faab220fba47d02761`, payload `target_dest_hash || [transport_id ||] tag`) is described in SPEC.md §7.1.
 
-When this preamble fires the message is queued, not sent — control returns; sending resumes at step 5 after `PATH_REQUEST_WAIT` elapses or an announce response populates the path table.
+When this preamble fires the message is queued, not sent, and `process_outbound` is not started. The first attempt runs on the next 4-second outbound tick after `max(PATH_REQUEST_WAIT, medium_path_timeout)` has passed or the path has arrived, whichever is first. It sends even if no path came back. The later attempts, path requests and failure are in [`lxmf-outbound-retry.md`](lxmf-outbound-retry.md).
 
 ### 5. `LXMessage.send()` chooses the wire path
 

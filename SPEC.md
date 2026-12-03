@@ -2471,25 +2471,28 @@ A clean-room client that only implements opportunistic LXMF can ignore Channel e
 The path-request preamble in upstream LXMF is **conditional, not unconditional** (verified by `tools/verify_path_request.py` against LXMF 1.3.2):
 
 ```python
-# LXMF/LXMRouter.py::handle_outbound, ~line 1777
+# LXMF/LXMRouter.py::handle_outbound in LXMF 1.3.2
 if not RNS.Transport.has_path(destination_hash) and lxmessage.method == LXMessage.OPPORTUNISTIC:
-    RNS.log("Pre-emptively requesting unknown path for opportunistic ...", RNS.LOG_DEBUG)
-    RNS.Transport.request_path(destination_hash)
-    lxmessage.next_delivery_attempt = time.time() + LXMRouter.PATH_REQUEST_WAIT
+    RNS.log(f"Pre-emptively requesting unknown path for opportunistic {lxmessage}", RNS.LOG_DEBUG)
+    self.request_path(destination_hash)
+    self.schedule_attempt(lxmessage, destination_hash, path_request=True)
+    unknown_path_requested = True
 ```
 
-In other words: a `path?` is sent before the LXM **only when no entry exists in `Transport.path_table`** for the target — `has_path()` is just a key-presence check via `LXMRouter.handle_outbound`. Existing-but-stale path entries are NOT replaced by this preamble; LXMF instead leans on the periodic `Transport.jobs` cycle to evict expired path entries (`stale_paths` accumulator at `RNS/Transport.py:929+`), after which the next outbound LXM rediscovers the unknown-path branch and triggers the `request_path`. A second `request_path` is issued from the retry path (`LXMRouter.py:2736+`) once `lxmessage.delivery_attempts >= MAX_PATHLESS_TRIES`, so on a flaky path peers can see multiple `path?` retransmits without intervening DATA — that matches BLE-trace observations.
+`self.request_path` is LXMF's debounced wrapper around `RNS.Transport.request_path`, and `schedule_attempt(..., path_request=True)` defers the first attempt by `max(PATH_REQUEST_WAIT, medium_path_timeout)`, or until the path arrives. A message submitted this way is not processed until the next 4-second outbound tick.
+
+In other words: a `path?` is sent before the LXM **only when no entry exists in `Transport.path_table`** for the target — `has_path()` is just a key-presence check via `LXMRouter.handle_outbound`. Existing-but-stale path entries are NOT replaced by this preamble; LXMF instead leans on the periodic `Transport.jobs` cycle to evict expired path entries (the `stale_paths` accumulator, `RNS/Transport.py::jobs` → `stale_paths = []`), after which the next outbound LXM rediscovers the unknown-path branch and triggers the `request_path`. The retry loop issues further path requests (`LXMF/LXMRouter.py::process_outbound` → `if lxmessage.delivery_attempts >= LXMRouter.MAX_PATHLESS_TRIES and not path_known:`): one per attempt while no path is known after the first send, and a rediscovery (`drop_path`, then a fresh request) on the third attempt if the first two were sent on a known path without a proof. So on a flaky path peers can see several `path?` packets with no DATA between them. LXMF spaces its own requests for one destination at least 60 s apart while any online interface is slower than 2000 bit/s, and at least `max(PATH_REQUEST_WAIT, medium_path_timeout)` otherwise.
 
 The timing constants governing the preamble and the retry loop are class-level on `LXMRouter` (`LXMF/LXMRouter.py:37-44` → `MAX_DELIVERY_ATTEMPTS =` in LXMF 1.3.2; verified by `tools/verify_path_request.py`):
 
 | Constant | Value | Role |
 |---|---|---|
-| `PATH_REQUEST_WAIT` | `7` s | Deferral after issuing the `path?` preamble (or a retry-path `request_path`) before the next delivery attempt. |
-| `DELIVERY_RETRY_WAIT` | `10` s | Wait between delivery attempts when a path is known but the prior attempt produced no delivery proof. Constant across attempts — no exponential backoff. |
-| `MAX_DELIVERY_ATTEMPTS` | `5` | Delivery attempts before the message is marked failed. |
-| `MAX_PATHLESS_TRIES` | `1` | Attempts without a path before the retry loop fires the second `request_path` above. |
+| `PATH_REQUEST_WAIT` | `7` s | Minimum deferral after a `path?` before the next attempt. The real wait is `max(7, medium_path_timeout)`, cut short when the path arrives. |
+| `DELIVERY_RETRY_WAIT` | `10` s | Minimum wait between attempts. Since LXMF 1.2 the real wait is `max(10, round_trip)` to the destination, plus random jitter of up to one MTU's airtime on slow links. No exponential backoff. |
+| `MAX_DELIVERY_ATTEMPTS` | `5` | Attempt cap on paths with a round trip of 10 s or less. Above that the cap is `max(3, round(50 / round_trip))`. |
+| `MAX_PATHLESS_TRIES` | `1` | Sends without a path before the retry loop requests one. |
 
-The full per-message retry state machine consuming these constants is walked in [`flows/lxmf-outbound-retry.md`](flows/lxmf-outbound-retry.md).
+The full per-message retry state machine consuming these constants, with measured timelines, is walked in [`flows/lxmf-outbound-retry.md`](flows/lxmf-outbound-retry.md) and verified by `tools/verify_lxmf_outbound_retry.py`.
 
 A `path?` request itself is a regular DATA packet (verified by `tools/verify_path_request.py`):
 

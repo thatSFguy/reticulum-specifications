@@ -74,7 +74,7 @@ error, so the list can't rot.
 
 ## Status
 
-Populated against RNS 1.6.2 / LXMF 1.3.2 (all 36 scripts re-run green at this pin):
+Populated against RNS 1.6.2 / LXMF 1.3.2 (all 37 scripts re-run green at this pin):
 
 | Script | Verifies SPEC.md section | Status |
 |---|---|---|
@@ -88,6 +88,7 @@ Populated against RNS 1.6.2 / LXMF 1.3.2 (all 36 scripts re-run green at this pi
 | `verify_announce_roundtrip.py` | §4.1, §4.2, §4.5 — announce body layout, signature, dest_hash recompute, tamper rejection; the `random_hash` timestamp falls inside the build window (it predates the stamp wait) | ✅ |
 | `verify_announce_timebase.py` | §4.1 — at most one announce per destination per second (RNS 1.6.2): a second call in the same second is deferred about 2.5 s with a later timebase, a third is dropped; path responses and `send=False` are exempt, but a `send=False` build still records the timebase | ✅ |
 | `verify_interface_discovery.py` | §4.8 — interface discovery announces through upstream's real producer and consumer: `name_hash`, `flags \|\| msgpack(info) \|\| stamp(32)` layout and key types, the unexpanded discovery stamp (zero bits counted independently; 20 rounds through RNS 1.6.1), receive-side rejections (no path, low stamp, tampering, bad type, integer latitude, an attached §4.7 trailer), the legacy 20-round stamp, and the encrypted form | ✅ |
+| `verify_lxmf_outbound_retry.py` | §7.1, `flows/lxmf-outbound-retry.md` — LXMF's retry loop on a fake clock: opportunistic timelines with and without a path (sends, rediscovery, path requests, failure time), DIRECT link attempts and failure, `schedule_attempt` waits, jitter, attempt limits and receipt timeouts, the path-request debounce, the one-in-flight hold on slow paths, and PROPAGATED with no node | ✅ |
 | `verify_lxmf_opportunistic.py` | §5.1, §5.2, §5.5, §5.6 — full identity → encrypt → decrypt → parse round-trip | ✅ |
 | `verify_blackhole_list.py` | §12.7 — blackhole lists: the `rnstransport.info.blackhole` destination (transport identity, link cost 5.25, `/list` open to all), the entry format and its msgpack body, that `/list` republishes learned entries, local-only persistence, subscriber merge and reload rules, the `source`-spoofing hazard, and announce refusal | ✅ |
 | `verify_canonical_msgpack.py` | §5.6, §5.6.1 — canonical msgpack is a MUST for stamped messages and a SHOULD otherwise; round-trips a non-canonical integer envelope through upstream both ways and reads its verdict, including the unstamped control case | ✅ |
