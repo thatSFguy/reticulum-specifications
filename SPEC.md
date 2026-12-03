@@ -2,7 +2,7 @@
 
 A byte-level reference for implementing Reticulum-compatible clients. This document focuses on what implementations need to interop with the canonical Python implementation ([`markqvist/Reticulum`](https://github.com/markqvist/Reticulum) and [`markqvist/LXMF`](https://github.com/markqvist/LXMF)) plus the existing client ecosystem (Sideband, Nomadnet, MeshChat, the various firmware projects).
 
-**Last verified against:** `RNS 1.6.2` / `LXMF 1.3.2` (pinned in [`tools/requirements.txt`](tools/requirements.txt), the verifier environment) and `NomadNet 1.5.2` (pinned separately in [`tools/requirements-docs.txt`](tools/requirements-docs.txt) — §11.6 is informational, and no verifier runs against it), plus these non-pip sources, checked at the commits named: `markqvist/RNode_Firmware@d39339f` (2026-04-24), `attermann/microReticulum@40fa628` (2026-07-20), `thatSFguy/reticulum-lora-repeater@4adb57b` (2026-06-24). Each section's source citations were re-checked against these versions; runtime verifiers in [`tools/`](tools/) lock the wire-format claims in against actually-running upstream code. When you upgrade past these, re-run every `tools/verify_*.py` and look for `FAIL`s.
+**Last verified against:** `RNS 1.6.2` / `LXMF 1.3.2` (pinned in [`tools/requirements.txt`](tools/requirements.txt), the verifier environment) and `NomadNet 1.5.2` (pinned separately in [`tools/requirements-docs.txt`](tools/requirements-docs.txt) — §11.6 is informational, and no verifier runs against it), plus this non-pip source, checked at the commit named: `markqvist/RNode_Firmware@d39339f` (2026-04-24). Each section's source citations were re-checked against these versions; runtime verifiers in [`tools/`](tools/) lock the wire-format claims in against actually-running upstream code. When you upgrade past these, re-run every `tools/verify_*.py` and look for `FAIL`s.
 
 Source citations refer to the standard `pip install rns lxmf` install layout (`RNS/`, `LXMF/`).
 
@@ -89,7 +89,6 @@ Source citations refer to the standard `pip install rns lxmf` install layout (`R
   - [9.7 Periodic re-announce is non-optional](#97-periodic-re-announce-is-non-optional)
   - [9.8 The destination hash uses the bare app-name string](#98-the-destination-hash-uses-the-bare-app-name-string)
   - [9.9 Diagnostic: rx-log every inbound packet at the engine entry](#99-diagnostic-rx-log-every-inbound-packet-at-the-engine-entry)
-  - [9.10 microReticulum `random_hash` — historical deviation, now fixed](#910-microreticulum-random_hash-historical-deviation-now-fixed)
 - [10. Resource fragmentation protocol](#10-resource-fragmentation-protocol)
   - [10.1 When Resource runs](#101-when-resource-runs)
   - [10.2 Initiator-side preparation](#102-initiator-side-preparation)
@@ -613,29 +612,6 @@ random_hash = RNS.Identity.get_random_hash()[0:5] + int(time.time()).to_bytes(5,
 **At most one announce per destination per second (RNS ≥ 1.6.2).** `Destination.announce` remembers the timestamp of the last announce it built. A new announce whose `int(time.time())` is not later than that is **deferred by 2.5 s**. If one is already deferred, the new one is **dropped**, with a warning log (`RNS/Destination.py:299-311` → `if not path_response and send and int(time.time()) <= self.announce_timebase:`). Path responses (§7.2.4) and `send=False` builds are exempt from the check. A `send=False` build still records its timebase, though, so a send in the same second after it is deferred. The reason: relays order announces by this timestamp (§4.5 step 6.3), and a second announce stamped with the same second loses to the first unless it arrives on a higher-gravity interface. An emitter that announces twice in one second, for example after an app-data change, should space the announces at least a second apart. Verified by `tools/verify_announce_timebase.py`.
 
 Transit relays read the timestamp portion via `Transport.timebase_from_random_blob(random_blob) = int.from_bytes(random_blob[5:10], "big")` (`RNS/Transport.py:4443-4444` → `def timebase_from_random_blob(random_blob):`) to make ordering decisions when an inbound announce carries a higher hop count than the cached path: only newer-emitted announces can refresh the path table (see §4.5). 5 bytes of seconds covers ~34,000 years, so wraparound is not a near-term concern. Implementations MUST emit this exact format, including a clock value that's monotonically non-decreasing across announces from the same destination — clockless sender devices (per §9.6) may end up locked out of long-range path table updates.
-
-> ✅ **Resolved upstream (verified 2026-08-27).** Earlier revisions of this
-> section carried an UNVERIFIED callout stating that
-> `attermann/microReticulum` emitted 10 fully-random bytes for `random_hash`,
-> omitting the timestamp half. **That is no longer true.**
-> `attermann/microReticulum/src/microReticulum/Destination.cpp:272-280`
-> (note the path also moved — it was `src/Destination.cpp`) now builds the
-> field the same way Python does:
->
-> ```cpp
-> uint64_t now = (uint64_t)OS::time();
-> uint8_t time_bytes[5] = { /* big-endian uint40 of now */ };
-> Bytes random_hash = Cryptography::random(5) + Bytes(time_bytes, 5);
-> ```
->
-> Checked against microReticulum master `40fa628` (2026-07-20) **and**
-> against `5fbdbf37` (2026-06-19), the commit
-> [`thatSFguy/reticulum-lora-repeater`](https://github.com/thatSFguy/reticulum-lora-repeater)
-> pins in its `platformio.ini` — both carry the fix, so the repeater and the
-> Faketec sibling project emit conformant `random_hash` values. The
-> mixed-vendor path-stickiness this callout used to warn about no longer
-> applies to current builds; see §9.10 for what it was, and why the
-> receiver-side hardening it motivated is still worth doing.
 
 The optional 32-byte `ratchet_pub` (an X25519 public key) is present iff the packet header's `context_flag` bit is 1. Indexing through this layout accordingly is mandatory; see `RNS/Identity.py::validate_announce` for the canonical parser.
 
@@ -2809,7 +2785,7 @@ No command byte, no RSSI/SNR sidecar — the HDLC payload IS the raw Reticulum p
 
 ### 8.3 RNode air-frame header and split-packet protocol
 
-The 1-byte header described here lives **between RNodes on the LoRa air-frame**, not on the KISS host channel. The upstream RNode firmware adds it on every TX and strips it on every RX before forwarding the payload to the host as `CMD_DATA`. KISS hosts (RNS, NomadNet, Sideband, etc.) NEVER see this byte. Two RNodes that talk LoRa to each other use it to glue two LoRa frames into one Reticulum packet of up to 508 bytes; an alternative implementation that talks LoRa to an RNode (e.g. a clean-room repeater firmware) MUST construct and parse this header bit-exactly, or its TX will be invisible and its RX will mistake the header byte for the first payload byte.
+The 1-byte header described here lives **between RNodes on the LoRa air-frame**, not on the KISS host channel. The upstream RNode firmware adds it on every TX and strips it on every RX before forwarding the payload to the host as `CMD_DATA`. KISS hosts (RNS, NomadNet, Sideband, etc.) NEVER see this byte. Two RNodes that talk LoRa to each other use it to glue two LoRa frames into one Reticulum packet of up to 508 bytes; an alternative implementation that talks LoRa to an RNode (e.g. clean-room LoRa firmware) MUST construct and parse this header bit-exactly, or its TX will be invisible and its RX will mistake the header byte for the first payload byte.
 
 #### Header byte layout
 
@@ -2879,7 +2855,7 @@ In other words: the receiver holds **at most one** in-progress first-half, keyed
 
 #### Reassembly timeout — implementation-defined
 
-Upstream RNode firmware does **not** have an explicit time-based timeout for a buffered first-half — it relies on subsequent traffic (any inbound frame) to clear stale state via the table above. The clean-room repeater at `thatSFguy/reticulum-lora-repeater/src/Radio.cpp:199-204` adds a defensive **500 ms** timeout: if no second half arrives within that window, the buffered first-half is discarded. This is implementation-private: a packet that takes longer than 500 ms to fully transmit (very low SF + large payload) would be lost on a repeater following the clean-room timeout but would survive against an unbounded upstream RNode receiver as long as no other LoRa traffic landed in between.
+Upstream RNode firmware does **not** have an explicit time-based timeout for a buffered first-half — it relies on subsequent traffic (any inbound frame) to clear stale state via the table above. A clean-room receiver may add a defensive timeout that discards a buffered first half if no second half arrives in time. That is implementation-private, and the window must cover the airtime of the longest second half at the slowest radio settings in use: a too-short timeout loses split packets that an upstream RNode receiver, which has no timeout, would reassemble as long as no other LoRa traffic landed in between.
 
 A new alternative implementation should either match upstream's "no explicit timeout" or pick a value tied to the worst-case airtime of two `SINGLE_MTU` frames at the configured SF/BW, not a flat 500 ms.
 
@@ -2896,7 +2872,6 @@ Because the seq nibble is 4 bits of randomness chosen per TX, two unrelated spli
 | `RNode_Firmware/Utilities.h:1218-1224` | `isSplitPacket`, `packetSequence` accessors |
 | `RNode_Firmware/RNode_Firmware.ino:716-742` | TX-side header construction and split logic |
 | `RNode_Firmware/RNode_Firmware.ino:359-446` | RX-side reassembly state machine |
-| `reticulum-lora-repeater/src/Radio.cpp:41-52, 198-328, 347-424` | Clean-room reimplementation; adds 500 ms reassembly timeout |
 
 ### 8.4 RNode KISS configuration handshake
 
@@ -3197,46 +3172,6 @@ rx <size>B H<1|2> <PT> dest=<hex> ctx=0x<hex> hops=<n>
 ```
 
 logged before any filtering converts hours of "messages aren't arriving" debugging to seconds. Without it, packets dropped by `if (dest != ours) return` vanish silently and look identical to "the bytes never arrived". Symmetric `tx` logging on outbound is similarly cheap insurance.
-
-### 9.10 microReticulum `random_hash` — historical deviation, now fixed
-
-**This is no longer a live interop bug.** It is kept because implementations
-built against earlier revisions of this spec may still carry workarounds for
-it, and because the receiver-side hardening it motivated remains good practice.
-
-**What it was.** `attermann/microReticulum`'s `Destination::announce` used to
-emit 10 fully-random bytes for the announce `random_hash` field instead of the
-upstream Python form of `5 random bytes || big-endian uint40 unix_seconds`
-(§4.1). The Python form sat right above it as a comment with a
-`TODO add in time to random hash` next to it.
-
-**Why it mattered.** A Python RNS receiver parses `random_hash[5:10]` as a
-big-endian uint40 of unix seconds. A uniformly-random uint40 has median value
-~5.5×10¹¹ ≈ year 19403 AD, so such an announce read as "far-future". Once one
-populated `path_table[dest][IDX_PT_RANDBLOBS]`, the equal-or-greater-hop branch
-at `RNS/Transport.py:2653-2681` → `path_announce_emitted = 0` rejected subsequent real-timestamped announces
-as stale until the path TTL expired. Symptom: on a mixed-vendor mesh, paths
-"stuck" to the microReticulum side even when shorter or fresher Python paths
-came up. First-contact path-table population was unaffected — it only surfaced
-on path replacement under §4.5 step 6.3.
-
-**Status: fixed.** microReticulum now emits `Cryptography::random(5)` followed
-by a 5-byte big-endian timestamp
-(`src/microReticulum/Destination.cpp:272-280`; note the source path also moved
-from `src/Destination.cpp`). Verified 2026-08-27 against master `40fa628`
-(2026-07-20) and against `5fbdbf37` (2026-06-19), the commit
-`thatSFguy/reticulum-lora-repeater` pins — so the repeater and the Faketec
-sibling project are conformant too. No `pre_build.py` patch is needed for this,
-and none exists for it.
-
-**What to keep from it.** Two receiver-side habits are worth having regardless
-of this specific bug, because any peer with a wrong clock produces the same
-shape of failure:
-
-- Emit the upstream form yourself. Even seconds-since-boot beats random bytes —
-  the path-table comparison only cares about ordering, not absolute time.
-- Treat a uint40 timestamp more than ~24 hours in the future as suspect, but
-  don't hard-reject: legitimate senders with skewed clocks will trip it.
 
 ---
 
@@ -4795,7 +4730,7 @@ A client running on a constrained device (less RAM, slower CPU) can scale all of
 | Sideband shows you as "Anonymous" or random hex instead of your display name | §9.3 — display name was msgpack-encoded as `str` instead of `bytes`. Upstream's `dn.decode("utf-8")` raises silently | `tools/verify_msgpack_quirk.py` |
 | Announces validate locally but upstream peers reject as "Destination mismatch" | §1.2 — `name_hash` recipe wrong; the `identity=None` branch of `expand_name` does NOT include the identity hex in the hash input | `tools/verify_destination_hash.py` |
 | Upstream announces with ratchets get rejected by my validator | §4.5 step 1 — body parser didn't branch on `context_flag` bit; ratchet-bearing announces shift `signature` 32 bytes deeper | §4.5 step 1 |
-| First contact with a peer works, but path table never refreshes from a Python source after a microReticulum announce arrives | §4.1 / §9.10 — microReticulum emits 10 fully-random bytes for `random_hash` instead of 5-random + 5-uint40-timestamp. Python receivers parse `random_hash[5:10]` as far-future and lock the path against fresher Python announces | §9.10 |
+| First contact with a peer works, but the path table never refreshes from other sources after that peer's announce arrives | §4.1 / §15.3 — the peer emits random bytes (or a far-future clock) in `random_hash[5:10]` instead of a big-endian uint40 of unix seconds. Receivers read it as a far-future timebase and keep that path against fresher announces | §15.3 |
 | Periodic re-announce works locally but peers can't reach me after a few minutes | §7.5 / §9.7 — re-announce loop isn't running, or path requests for your destination go unanswered. Since RNS 1.6, paths no traffic has used are evicted after 12 min on a leaf and 1.75 h on a transport node, well before the TTL (§12.4.2) | §9.7 |
 | Announces propagate fine but my client populates its contact list with itself | §9.5 / §4.5 step 8 — self-announce echo. Filter `dest_hash == our_dest_hash` before ingesting any inbound announce | §4.5 step 8 |
 
@@ -4915,13 +4850,13 @@ random_hash = get_random_hash()[:5] + int(time.time()).to_bytes(5, "big")
 Transit relays read `random_hash[5:10]` as a unix-seconds value and use it for path-table replay-ordering decisions (§4.5 step 6.3). Two requirements:
 
 1. **Monotonic across announces from the same destination.** A new announce should have a higher timestamp than older ones from the same destination, or relays will reject it as "older than what we have cached" in the equal-or-greater-hop branch.
-2. **Comparable to other peers' timestamps.** If all your announces always look like "year 1970" (boot-relative seconds presented as unix), you'll consistently lose path-replay comparisons against peers with real wall time. That's actually fine — your announces just won't replace cached entries from real-time peers — but the inverse case is the failure §9.10 describes: random `random_hash[5:10]` looks "far future" and freezes the path table.
+2. **Comparable to other peers' timestamps.** If all your announces always look like "year 1970" (boot-relative seconds presented as unix), you'll consistently lose path-replay comparisons against peers with real wall time. That's actually fine — your announces just won't replace cached entries from real-time peers — but the inverse case is a real failure: random `random_hash[5:10]` bytes read as a uint40 have a median around the year 19,000, so the announce looks "far future" and freezes the path table against fresher announces until the path expires.
 
 **Do not apply a freshness window on receive.** Since RNS 1.6 upstream takes the timestamp at the start of `Destination._announce`, *before* it waits for the destination stamp (§4.7) (`RNS/Destination.py:349-350` → `random_hash = RNS.Identity.get_random_hash()[0:5]+announce_timebase.to_bytes(5, "big")`, then `:367` → `if not self._await_stamp():`). On a destination's first announce, the proof-of-work to `DESTINATION_VALUE = 25.0` (§4.7) can take minutes, so a perfectly valid announce can arrive carrying a timestamp that old. Upstream uses the value only to *order* announces (§4.5 step 6.3), never to reject stale ones. A receiver that drops announces whose timestamp is more than a few seconds or minutes behind its own clock will drop fresh destinations' first announces. `tools/verify_announce_roundtrip.py` brackets the build time rather than comparing against "now" for this reason.
 
 **No-RTC strategy:** emit boot-relative seconds. You'll always look stale to wall-time peers (their announces win in path-replace decisions, which is correct because their data is fresher), and you'll get monotonic-from-boot ordering between your own announces (correct).
 
-**Wrong strategy:** emit fully-random bytes (the §9.10 failure mode). Locks you in as "latest" forever.
+**Wrong strategy:** emit fully-random bytes. Your announce looks "latest" to every relay, which then refuses fresher paths to you.
 
 ### 15.4 Recommended: wall time (LXMF-level)
 
@@ -5091,7 +5026,7 @@ This section exists to save category-1/2 readers from over-engineering, and to f
 |---|---|---|
 | **1: Upstream-RNS-based** | Python application that does `import RNS` and uses upstream's `Reticulum` / `Transport` / `Identity` / `Destination` / `Packet` / `Link` directly. Inherits all wire-level behavior from upstream. | Sideband (Mark Qvist's flagship), NomadNet, [`liamcottle/reticulum-meshchat`](https://github.com/liamcottle/reticulum-meshchat), `rncp`, `rnsh`, `rnstatus`, anything in `pip show rns` example code |
 | **2: Wrappers / language bindings** | Non-Python application whose Reticulum protocol layer is a wrapper around upstream Python RNS — typically via FFI, subprocess, or a network bridge to a co-resident `rnsd`. Inherits wire correctness from the wrapped layer. | Future native iOS / Android / desktop apps that embed CPython, `rnsh` clients in shell scripts, anything that uses `rnsd`'s socket interface |
-| **3: Clean-room implementations** | Application that re-implements the Reticulum protocol layer in another language without calling into upstream. Bears full responsibility for wire-level correctness. | `attermann/microReticulum` (C++), `thatSFguy/reticulum-lora-repeater` (C++ via microReticulum), reticulum-mobile-app (Kotlin), reticulum-lora-webclient (JavaScript), any from-scratch implementation in Rust / Go / Swift / etc. |
+| **3: Clean-room implementations** | Application that re-implements the Reticulum protocol layer in another language without calling into upstream. Bears full responsibility for wire-level correctness. | reticulum-mobile-app (Kotlin), reticulum-lora-webclient (JavaScript), any from-scratch implementation in Rust / Go / Swift / etc. |
 
 ### 17.2 Section relevance by category
 

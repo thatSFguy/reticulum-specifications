@@ -11,8 +11,7 @@ fresh identity, then walks the validation pipeline by hand:
   4. Recompute dest_hash = SHA256(name_hash || identity_hash)[:16] and
      confirm it matches the outer packet header.
   5. Confirm random_hash[5:10] is a recent unix-seconds timestamp per
-     S4.1 (corrected) — the upstream Python form, not the
-     microReticulum random-only form.
+     S4.1 — the upstream Python form, not random bytes.
   6. Run upstream RNS.Identity.validate_announce(packet) and confirm
      it accepts.
   7. Tamper with each of: signature, public_key, name_hash, random_hash,
