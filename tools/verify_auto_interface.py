@@ -296,6 +296,7 @@ def main():
             except Exception: pass
         try: RNS.Reticulum.exit_handler()
         except Exception: pass
+        sys.stdout, sys.stderr = sys.__stdout__, sys.__stderr__  # exit_handler detaches stdout
         shutil.rmtree(cfg_dir, ignore_errors=True)
 
     print("ALL PASS")

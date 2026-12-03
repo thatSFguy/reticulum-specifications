@@ -74,7 +74,7 @@ error, so the list can't rot.
 
 ## Status
 
-Populated against RNS 1.6.2 / LXMF 1.3.2 (all 37 scripts re-run green at this pin):
+Populated against RNS 1.6.2 / LXMF 1.3.2 (all 37 scripts re-run green at this pin). Every script prints a `PASS` line per check, then ends with `ALL PASS` and exit code 0. A failure prints `FAIL:` and exits non-zero. Scripts that call `RNS.Reticulum.exit_handler()` restore `sys.stdout` and `sys.stderr` afterwards, because RNS points both at `/dev/null` on shutdown:
 
 | Script | Verifies SPEC.md section | Status |
 |---|---|---|

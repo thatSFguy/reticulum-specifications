@@ -158,6 +158,7 @@ def main():
             RNS.Reticulum.exit_handler()
         except Exception:
             pass
+        sys.stdout, sys.stderr = sys.__stdout__, sys.__stderr__  # exit_handler detaches stdout
 
     print("ALL PASS")
 

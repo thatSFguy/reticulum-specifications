@@ -483,5 +483,6 @@ if __name__ == "__main__":
         os._exit(1)
     finally:
         RNS.Reticulum.exit_handler()
+        sys.stdout, sys.stderr = sys.__stdout__, sys.__stderr__  # exit_handler detaches stdout
     sys.stdout.flush()
     os._exit(0)

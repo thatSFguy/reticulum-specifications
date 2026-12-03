@@ -728,6 +728,7 @@ def main():
         T.outbound, Link.start_watchdog, T.ALWAYS_STAMP_LRS = real_outbound, real_start_wd, real_always
         try: RNS.Reticulum.exit_handler()
         except Exception: pass
+        sys.stdout, sys.stderr = sys.__stdout__, sys.__stderr__  # exit_handler detaches stdout
 
 
 if __name__ == "__main__":
