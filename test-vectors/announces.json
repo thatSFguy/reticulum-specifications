@@ -34,7 +34,7 @@
           "body_app_data_hex": "92c409416c6963655465737400c10032e1213a71282249808106cbda75800c"
         }
       },
-      "rns_version_at_generation": "1.6.1",
+      "rns_version_at_generation": "1.6.2",
       "generator_script": "tools/regen_announces.py",
       "verifies_spec_sections": [
         "2.1",
@@ -79,7 +79,7 @@
           "body_ratchet_pub_hex": "cd700e88f9e99b19c1a8a8dcd58182fd101e5e032a69ce317fde23e8ee265c51"
         }
       },
-      "rns_version_at_generation": "1.6.1",
+      "rns_version_at_generation": "1.6.2",
       "generator_script": "tools/regen_announces.py",
       "verifies_spec_sections": [
         "2.1",

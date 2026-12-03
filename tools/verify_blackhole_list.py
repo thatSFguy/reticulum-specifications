@@ -214,7 +214,9 @@ def main():
     # 7. enforcement on announces
     bad_id = RNS.Identity()
     dest = RNS.Destination(bad_id, RNS.Destination.IN, RNS.Destination.SINGLE, "verify", "blackhole")
-    T.STAMP_DESTINATIONS = False
+    # Since RNS 1.6.2 an unstamped announce is refused before the blackhole
+    # check (S4.7), so stamp it, at a low cost to keep this fast.
+    T.DESTINATION_VALUE = T.DESTINATION_COST = 6.0
     pkt = dest.announce(send=False); pkt.pack()
     def fresh():
         RNS.Identity._reset_validation_caches()

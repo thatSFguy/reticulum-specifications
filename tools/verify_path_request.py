@@ -14,8 +14,9 @@ Verifies:
     Through RNS 1.5.7 a leaf sent destination_hash || tag (32B) and nothing
     was stamped.
   - The receive-side gate in `Transport.preprocess_inbound`: only 32, 48 and
-    64-byte requests pass, and stamps are validated but not enforced by
-    default (`Transport.STAMPS_ENFORCED = False`).
+    64-byte requests pass the size check. Since RNS 1.6.2 stamps are enforced
+    by default (`Transport.STAMPS_ENFORCED = True`), so only a 64-byte request
+    with a valid stamp is acted on; through 1.6.1 all three were accepted.
   - That LXMF triggers a path? request from `LXMRouter.handle_outbound`
     (line 1777 in LXMF 1.1.0) ONLY when `not has_path(destination_hash) and
     method == OPPORTUNISTIC`. The "always-precedes" claim in older spec drafts
@@ -212,7 +213,8 @@ def feed(data: bytes):
 
 def verify_path_request_ingress():
     """S7.2.1 (RNS >= 1.6.0): only 32 (legacy), 48 and 64-byte path requests
-    are accepted; stamps are checked but, by default, not enforced."""
+    pass the size check. Since 1.6.2 stamps are enforced by default, so only
+    a valid 64-byte stamped request is acted on."""
     def tag():
         return os.urandom(16)
 
@@ -240,33 +242,41 @@ def verify_path_request_ingress():
     _, ext = RNS.Transport.stamp_path_request(target, tag=t, return_payload=True)
     good = target + tid + t + ext
 
-    for name, data in (("32-byte legacy", legacy), ("48-byte unstamped", plain),
-                       ("64-byte bad-stamp", bogus), ("64-byte stamped", good)):
-        iface = feed(data)
-        if iface.violations or not iface.prs_received:
-            fail(f"S7.2.1 a {name} path request was not accepted with stamps "
-                 f"unenforced: {iface.violations}")
-    print("PASS S7.2.1 with STAMPS_ENFORCED=False (the default) legacy, "
-          "unstamped and bad-stamp path requests are all still accepted")
+    if RNS.Transport.STAMPS_ENFORCED is not True:
+        fail("S7.2.1 STAMPS_ENFORCED is not on by default (RNS >= 1.6.2)")
 
-    RNS.Transport.STAMPS_ENFORCED = True
+    RNS.Transport.STAMPS_ENFORCED = False
     try:
-        for name, data, want in (
-            ("48-byte unstamped", target + tid + tag(), False),
-            ("64-byte bad-stamp", target + tid + tag() + bytes([EXT_MARKER, 0x00]) + os.urandom(STAMP_LEN), False),
-            ("64-byte stamped", None, True),
-        ):
-            if data is None:
-                t = tag()
-                _, ext = RNS.Transport.stamp_path_request(target, tag=t, return_payload=True)
-                data = target + tid + t + ext
+        for name, data in (("32-byte legacy", legacy), ("48-byte unstamped", plain),
+                           ("64-byte bad-stamp", bogus), ("64-byte stamped", good)):
             iface = feed(data)
-            if bool(iface.prs_received) != want:
-                fail(f"S7.2.1 under STAMPS_ENFORCED a {name} path request was "
-                     f"{'dropped' if want else 'accepted'}")
+            if iface.violations or not iface.prs_received:
+                fail(f"S7.2.1 a {name} path request was not accepted with stamps "
+                     f"unenforced: {iface.violations}")
     finally:
-        RNS.Transport.STAMPS_ENFORCED = False
-    print("PASS S7.2.1 with STAMPS_ENFORCED=True only a valid stamp is accepted")
+        RNS.Transport.STAMPS_ENFORCED = True
+    print("PASS S7.2.1 with STAMPS_ENFORCED=False (the default through 1.6.1) legacy, "
+          "unstamped and bad-stamp path requests are all accepted")
+
+    for name, data, want in (
+        ("32-byte legacy", target + tag(), False),
+        ("48-byte unstamped", target + tid + tag(), False),
+        ("64-byte bad-stamp", target + tid + tag() + bytes([EXT_MARKER, 0x00]) + os.urandom(STAMP_LEN), False),
+        ("64-byte stamped", None, True),
+    ):
+        if data is None:
+            t = tag()
+            _, ext = RNS.Transport.stamp_path_request(target, tag=t, return_payload=True)
+            data = target + tid + t + ext
+        iface = feed(data)
+        if bool(iface.prs_received) != want:
+            fail(f"S7.2.1 under STAMPS_ENFORCED a {name} path request was "
+                 f"{'dropped' if want else 'accepted'}")
+        if not want and iface.violations:
+            fail(f"S7.2.1 a dropped {name} path request was logged as a protocol "
+                 f"violation, want a silent drop: {iface.violations}")
+    print("PASS S7.2.1 with STAMPS_ENFORCED=True (the default since 1.6.2) legacy, unstamped "
+          "and bad-stamp requests are dropped silently; only a valid stamp is accepted")
 
 
 def verify_lxmf_only_when_pathless():

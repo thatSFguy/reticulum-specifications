@@ -163,6 +163,13 @@ def main():
                 captured_pf["data"] = packet.data
             return True
 
+        # Since RNS 1.6.2 ALWAYS_STAMP_LRS is on, and a stamped LINKREQUEST
+        # searches for its X25519 key (S6.1.1) instead of taking the fixed one,
+        # on a background thread. Turn it off so the fixed key is used and the
+        # request is sent synchronously. The vector is therefore UNSTAMPED: it
+        # pins the handshake derivations, not acceptance (see the vector note).
+        saved_always = getattr(RNS.Transport, "ALWAYS_STAMP_LRS", False)
+        RNS.Transport.ALWAYS_STAMP_LRS = False
         RNS.Transport.outbound = staticmethod(fake_outbound)
         try:
             # 1. Build initiator-side Link → LINKREQUEST emitted via outbound
@@ -191,6 +198,7 @@ def main():
             responder.handshake()    # populates responder.derived_key
             responder.prove()        # emits LRPROOF via outbound
         finally:
+            RNS.Transport.ALWAYS_STAMP_LRS = saved_always
             RNS.Transport.outbound      = real_outbound
             link_mod.X25519PrivateKey   = real_X25519
             link_mod.Ed25519PrivateKey  = real_Ed25519
@@ -269,6 +277,11 @@ def main():
                 "initiator_ed25519_priv_hex":    INITIATOR_ED25519_PRIV.hex(),
                 "responder_x25519_priv_hex":     RESPONDER_X25519_PRIV.hex(),
                 "mode":                          "MODE_AES256_CBC (0x01)",
+                "note": ("The initiator X25519 key is fixed, not a stamped key (SPEC.md S6.1.1); "
+                         f"its link-request stamp value is {RNS.Stamps.stamp_value(bob_dest_out.hash + ini_ed25519_pub, ini_x25519_pub)}. "
+                         "Since RNS 1.6.2 a responder enforces LR_COST = 12.5 by default and would "
+                         "refuse this request. The vector pins the byte layout and key derivations, "
+                         "not acceptance."),
             },
             "expected": {
                 "linkrequest_raw_hex":           captured_lr["raw"].hex(),

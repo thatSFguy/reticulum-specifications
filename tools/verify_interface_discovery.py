@@ -14,16 +14,19 @@ and real consumer (InterfaceAnnounceHandler.received_announce) and checks:
   1. name_hash of `rnstransport.discovery.interface`.
   2. Producer layout: flags byte, msgpack map with small-int keys, 32-byte
      stamp at the end; key set and value types for a TCPServerInterface.
-  3. Stamp: SHA-256(workblock || stamp) meets the cost, where workblock is
-     stamp_workblock(SHA-256(packed), expand_rounds=20). Leading-zero bits
-     are counted here with hashlib, not with upstream's validator.
+  3. Stamp: SHA-256(SHA-256(packed) || stamp) meets the cost. Since RNS
+     1.6.2 the producer does not expand the workblock (through 1.6.1 it used
+     20 HKDF rounds). Leading-zero bits are counted here with hashlib, not
+     with upstream's validator.
   4. Consumer accepts it and reports the decoded fields.
   5. Consumer rejects: unknown path (hops_to == PATHFINDER_M), a stamp below
      required_value, a tampered map, an interface type outside the
      discoverable list, an integer latitude, and app_data that still carries
      the S4.7 announce-stamp trailer.
-  6. Consumer also accepts a stamp over the NON-expanded workblock
-     (transitional, RNS >= 1.6).
+  6. Consumer accepts both workblock forms: non-expanded (checked first;
+     accepted since RNS 1.6, emitted since 1.6.2) and the legacy 20-round
+     expansion (WORKBLOCK_EXPAND_ROUNDS_LEGACY), which 1.6.1 and older emit.
+     Auto-connect requires TRANSPORT_VERS >= 1.6.1 (AUTOCONNECT_MIN_V).
   7. Encrypted form: flags = 0x02, decryptable only with the network identity.
 
 Low costs (4) keep stamp generation instant; upstream's default is 16 to emit
@@ -46,7 +49,8 @@ from RNS.vendor import umsgpack as msgpack
 
 COST = 4
 STAMP_SIZE = 32
-EXPAND_ROUNDS = 20
+EXPAND_ROUNDS = 0          # emitted since RNS 1.6.2
+LEGACY_ROUNDS = 20         # emitted through 1.6.1, still accepted
 
 
 def fail(msg: str) -> None:
@@ -122,7 +126,7 @@ def stamp_passes(app_data):
     _, packed, stamp = split(app_data)
     infohash = RNS.Identity.full_hash(packed)
     return any(RNS.Stamps.stamp_valid(stamp, COST, RNS.Stamps.stamp_workblock(infohash, expand_rounds=r))
-               for r in (0, EXPAND_ROUNDS))
+               for r in (0, LEGACY_ROUNDS))
 
 
 def failing_variant(make):
@@ -133,12 +137,19 @@ def failing_variant(make):
     fail("S4.8 could not build a negative case whose stamp fails")
 
 
-def restamp(packed, no_expand=False):
+def restamp(packed, legacy=False):
+    """A stamp over the non-expanded workblock (what RNS >= 1.6.2 emits), or
+    with legacy=True one valid ONLY over the 20-round workblock, so a pass
+    proves the handler's fallback, not the non-expanded check."""
     infohash = RNS.Identity.full_hash(packed)
-    stamp, _ = RNS.Stamps.generate_stamp(infohash, stamp_cost=COST,
-                                         expand_rounds=0 if no_expand else EXPAND_ROUNDS,
-                                         no_expand=no_expand)
-    return stamp
+    if not legacy:
+        stamp, _ = RNS.Stamps.generate_stamp(infohash, stamp_cost=COST, expand_rounds=0)
+        return stamp
+    wb = RNS.Stamps.stamp_workblock(infohash, expand_rounds=LEGACY_ROUNDS)
+    while True:
+        stamp, _ = RNS.Stamps.generate_stamp(infohash, stamp_cost=COST, expand_rounds=LEGACY_ROUNDS)
+        if not RNS.Stamps.stamp_valid(stamp, COST, infohash) and RNS.Stamps.stamp_valid(stamp, COST, wb):
+            return stamp
 
 
 def main():
@@ -192,11 +203,15 @@ def main():
 
     # 3. stamp, counted independently
     infohash = hashlib.sha256(packed).digest()
-    workblock = RNS.Stamps.stamp_workblock(infohash, expand_rounds=EXPAND_ROUNDS)
-    lz = leading_zero_bits(hashlib.sha256(workblock + stamp).digest())
+    if (D.InterfaceAnnouncer.WORKBLOCK_EXPAND_ROUNDS, getattr(D.InterfaceAnnouncer, "WORKBLOCK_EXPAND_ROUNDS_LEGACY", None)) \
+            != (EXPAND_ROUNDS, LEGACY_ROUNDS):
+        fail("S4.8 InterfaceAnnouncer (WORKBLOCK_EXPAND_ROUNDS, _LEGACY) = "
+             f"{(D.InterfaceAnnouncer.WORKBLOCK_EXPAND_ROUNDS, getattr(D.InterfaceAnnouncer, 'WORKBLOCK_EXPAND_ROUNDS_LEGACY', None))}, "
+             f"want ({EXPAND_ROUNDS}, {LEGACY_ROUNDS}) (RNS >= 1.6.2)")
+    lz = leading_zero_bits(hashlib.sha256(infohash + stamp).digest())
     if lz < COST:
-        fail(f"S4.8 stamp has {lz} leading zero bits over the 20-round workblock, need {COST}")
-    print(f"PASS S4.8 stamp: SHA-256(workblock(SHA-256(packed), 20 rounds) || stamp) has {lz} >= {COST} zero bits")
+        fail(f"S4.8 stamp has {lz} leading zero bits over the non-expanded workblock, need {COST}")
+    print(f"PASS S4.8 stamp: SHA-256(SHA-256(packed) || stamp) has {lz} >= {COST} zero bits (no expansion)")
 
     # 4. consumer accepts
     announced = RNS.Identity()
@@ -239,11 +254,13 @@ def main():
         fail("S4.8 handler accepted app_data with an S4.7 trailer still attached")
     print("PASS S4.8 handler rejects: no path, low stamp, tampered map, bad type, int latitude, attached S4.7 trailer")
 
-    # 6. non-expanded stamp (transitional)
+    # 6. legacy 20-round stamp, as RNS <= 1.6.1 emits
     p = packed
-    if not consume(b"\x00" + p + restamp(p, no_expand=True), announced):
-        fail("S4.8 handler rejected a stamp over the non-expanded workblock (accepted since RNS 1.6)")
-    print("PASS S4.8 handler also accepts a stamp over the non-expanded workblock (transitional)")
+    if not consume(b"\x00" + p + restamp(p, legacy=True), announced):
+        fail("S4.8 handler rejected a stamp valid only over the legacy 20-round workblock")
+    if D.InterfaceDiscovery.AUTOCONNECT_MIN_V != "1.6.1":
+        fail(f"S4.8.5 AUTOCONNECT_MIN_V = {D.InterfaceDiscovery.AUTOCONNECT_MIN_V!r}, want '1.6.1'")
+    print("PASS S4.8 handler also accepts a legacy 20-round stamp; auto-connect needs TRANSPORT_VERS >= 1.6.1")
 
     # 7. encrypted form
     netid = RNS.Identity()

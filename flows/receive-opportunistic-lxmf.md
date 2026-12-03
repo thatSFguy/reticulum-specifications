@@ -2,7 +2,7 @@
 
 The inverse of [`send-opportunistic-lxmf.md`](send-opportunistic-lxmf.md). What happens chronologically on the recipient when wire bytes for an opportunistic LXMF DATA packet arrive at one of its interfaces.
 
-Pinned against **RNS 1.6.1 / LXMF 1.3.1**. Line numbers below are from those versions.
+Pinned against **RNS 1.6.2 / LXMF 1.3.2**. Line numbers below are from those versions.
 
 Out of scope: receiving a packet over an established Reticulum Link (DIRECT method), receiving propagated messages from a propagation node, and receiving an announce / path-request / link-request. Each gets its own flow document.
 
@@ -83,7 +83,7 @@ If `destination_hash` does not match any locally-registered destination, this br
 
 ### 7. `Destination.receive(packet)` — decrypt and run packet callback
 
-`RNS/Destination.py:513-528` → `def receive(self, packet)`:
+`RNS/Destination.py:531-546` → `def receive(self, packet)`:
 
 ```python
 def receive(self, packet):
@@ -102,7 +102,7 @@ For `lxmf.delivery` destinations, `self.callbacks.packet` was set at `LXMF/LXMRo
 
 ### 8. `Destination.decrypt` → `Identity.decrypt` — Token decode with ratchet ring
 
-`RNS/Destination.py:720-762` → `def decrypt(self,` (`def decrypt(self, ciphertext)`) delegates to `RNS/Identity.py:1231-1287` → `def decrypt(self,` (`def decrypt(self, ciphertext_token`). The packet body is the Token form from SPEC.md §3.1: `ephemeral_pub(32) || iv(16) || aes_ciphertext || hmac_sha256(32)`.
+`RNS/Destination.py:738-780` → `def decrypt(self,` (`def decrypt(self, ciphertext)`) delegates to `RNS/Identity.py:1231-1287` → `def decrypt(self,` (`def decrypt(self, ciphertext_token`). The packet body is the Token form from SPEC.md §3.1: `ephemeral_pub(32) || iv(16) || aes_ciphertext || hmac_sha256(32)`.
 
 ```python
 peer_pub_bytes = ciphertext_token[:32]                     # sender's ephemeral X25519 pub
@@ -124,11 +124,11 @@ if plaintext is None and not enforce_ratchets:             # fallback to long-te
 
 The matching ratchet's id is stored on the packet via `ratchet_id_receiver.latest_ratchet_id`, so `delivery_packet` can later annotate the LXMessage with which ratchet it arrived under.
 
-If the destination has ratchets enabled but on-disk state has gone stale, `Destination.decrypt` retries once after `_reload_ratchets` (`RNS/Destination.py:741` → `self._reload_ratchets(self.ratchets_path)`), then gives up.
+If the destination has ratchets enabled but on-disk state has gone stale, `Destination.decrypt` retries once after `_reload_ratchets` (`RNS/Destination.py:759` → `self._reload_ratchets(self.ratchets_path)`), then gives up.
 
 ### 9. `LXMRouter.delivery_packet(data, packet)` — proof first, then async parse
 
-`LXMF/LXMRouter.py:2264-2292` → `def delivery_packet(self, data, packet)`:
+`LXMF/LXMRouter.py:2266-2294` → `def delivery_packet(self, data, packet)`:
 
 ```python
 def delivery_packet(self, data, packet):
@@ -168,11 +168,11 @@ signed_part  = hashed_part || message_hash
 
 Signature validation calls `source.identity.validate(signature, signed_part)`. The sender's identity is recalled from `RNS.Identity.known_destinations` via `RNS.Identity.recall(source_hash)` at line 765 — keyed by the sender's **destination hash**, not their identity hash, per SPEC.md §5.4 and §9.1. If the sender is unknown locally (no announce ever received), `unverified_reason = SOURCE_UNKNOWN` and `signature_validated = False`; the message is still surfaced to the app callback in step 12, but downstream UI should mark it untrusted.
 
-Note: `unpack_from_bytes` does the stamp-strip-and-reencode variant but does **not** also try the as-received `packed_payload` if validation fails. SPEC.md §5.6 documents both raw and stripped-reencoded as valid receiver behavior; upstream LXMF 1.3.1 only does the stripped form (or the raw form when no stamp was present). The spec's stronger receiver tolerance is a recommendation for non-upstream implementers, not a description of upstream.
+Note: `unpack_from_bytes` does the stamp-strip-and-reencode variant but does **not** also try the as-received `packed_payload` if validation fails. SPEC.md §5.6 documents both raw and stripped-reencoded as valid receiver behavior; upstream LXMF 1.3.2 only does the stripped form (or the raw form when no stamp was present). The spec's stronger receiver tolerance is a recommendation for non-upstream implementers, not a description of upstream.
 
 ### 11. Stamp / ticket / dedup checks
 
-`LXMF/LXMRouter.py:2167-2262` → `def lxmf_delivery(self, lxmf_data`:
+`LXMF/LXMRouter.py:2169-2264` → `def lxmf_delivery(self, lxmf_data`:
 
 - **Ticket** (`message.fields[FIELD_TICKET]`): if present and non-expired, cached for outbound use.
 - **Stamp**: if the local destination has a `stamp_cost`, `message.validate_stamp(required_cost, tickets=...)` runs. It tries the tickets, then (LXMF 1.3+) a stamp over the bare `message_id`, then the expanded workblock (SPEC.md §5.7.2). A missing or invalid stamp causes the message to be dropped when `_enforce_stamps` is true.
@@ -182,7 +182,7 @@ Note: `unpack_from_bytes` does the stamp-strip-and-reencode variant but does **n
 
 ### 12. `__delivery_callback` fires — message reaches the app
 
-`LXMF/LXMRouter.py:2254-2262` → `return False`. The router's caller (Sideband, NomadNet, MeshChat, …) sets `__delivery_callback` via `register_delivery_callback(...)`. It receives the validated `LXMessage` object and decides what to show in the inbox.
+`LXMF/LXMRouter.py:2256-2264` → `return False`. The router's caller (Sideband, NomadNet, MeshChat, …) sets `__delivery_callback` via `register_delivery_callback(...)`. It receives the validated `LXMessage` object and decides what to show in the inbox.
 
 Important: the recipient's app should apply the SPEC.md §9.6 clockless-sender heuristic at this point — `if message.timestamp < 1577836800: message.timestamp = local_now()` — to keep clockless LoRa devices out of January 1970 in the inbox. Upstream `LXMessage.unpack_from_bytes` does **not** do this fix-up.
 

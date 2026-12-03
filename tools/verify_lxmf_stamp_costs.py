@@ -14,14 +14,19 @@ code rather than its source text:
    the legacy integer leading-zero count (stamp_value_legacy).
 3. §5.7.2 callout — LXMF 1.3 accepts a stamp computed over the NON-expanded
    workblock (the bare message_id / transient_id / peering_id) for message
-   stamps, propagation stamps and peering keys, while generate_stamp still
-   produces expanded-workblock stamps.
+   stamps, propagation stamps and peering keys. Since LXMF 1.3.2 generation
+   uses that non-expanded workblock too, and the expanded one (3000 / 1000 /
+   25 rounds, now the *_LEGACY constants) is still accepted.
 4. §5.8.5 — the propagation-node announce is 8 elements: [5] holds the
    three costs rounded up to ints, [7] the real floats. Readers require at
-   least 7 elements, prefer [7], and reject a malformed [7].
+   least 7 elements, prefer [7], and reject a malformed [7]. Since LXMF
+   1.3.2 they also reject metadata (element [6]) without PN_META_IMPL_NAME
+   and PN_META_VERSION.
 5. §5.7.4 — stamp_cost_from_app_data returns a numeric element [3] verbatim,
    with no range check.
-6. §5.8.1 / §5.8.2 — LXMF's link costs (3.25), PN_STAMP_THROTTLE (300 s),
+6. §5.8.1 / §5.8.2 / §5.8.5 — LXMF's link costs (3.25), the default
+   propagation / peering costs (22.5 / 23.2, max 31.5, since LXMF 1.3.2),
+   PN_STAMP_THROTTLE (300 s),
    and the Resource app flag that marks client submissions to a
    propagation node and bypasses the from_static_only gate.
 
@@ -104,63 +109,75 @@ def verify_stamp_value_floor_is_legacy():
 
 # --- 3. non-expanded workblock acceptance -----------------------------------
 
-def find_ne_only_stamp(material: bytes, cost: int, expand_rounds: int, size: int) -> bytes:
-    """A stamp valid against the bare material but NOT against its expansion."""
+def find_one_form_stamp(material: bytes, cost: int, expand_rounds: int, size: int,
+                        want_expanded: bool) -> bytes:
+    """A stamp valid against exactly one workblock form: the bare material
+    (want_expanded=False) or its expand_rounds expansion (want_expanded=True)."""
     expanded = LXStamper.stamp_workblock(material, expand_rounds=expand_rounds)
     target = Stamps.target_from_cost(cost)
     for _ in range(200000):
         s = os.urandom(size)
-        if sha_int(material + s) <= target and sha_int(expanded + s) > target:
+        ne_ok, ex_ok = sha_int(material + s) <= target, sha_int(expanded + s) <= target
+        if ne_ok != ex_ok and ex_ok == want_expanded:
             return s
-    fail(f"could not find a non-expanded-only stamp at cost {cost}")
+    fail(f"could not find a {'expanded' if want_expanded else 'non-expanded'}-only stamp at cost {cost}")
 
 
-def verify_non_expanded_acceptance():
+def verify_workblock_forms():
     cost = 6
+    L = LXStamper
+    want = {"WORKBLOCK_EXPAND_ROUNDS": 0, "WORKBLOCK_EXPAND_ROUNDS_PN": 0, "WORKBLOCK_EXPAND_ROUNDS_PEERING": 0,
+            "WORKBLOCK_EXPAND_ROUNDS_LEGACY": 3000, "WORKBLOCK_EXPAND_ROUNDS_PN_LEGACY": 1000,
+            "WORKBLOCK_EXPAND_ROUNDS_PEERING_LEGACY": 25}
+    got = {k: getattr(L, k, None) for k in want}
+    if got != want:
+        fail(f"§5.7.2 LXStamper expansion constants = {got}, want {want} (LXMF >= 1.3.2)")
+    print("PASS §5.7.2 LXStamper emits with 0 expansion rounds; legacy 3000 / 1000 / 25 kept for validation")
 
-    # Message stamp (LXMessage.validate_stamp)
-    message_id = os.urandom(32)
-    stamp = find_ne_only_stamp(message_id, cost, LXStamper.WORKBLOCK_EXPAND_ROUNDS, LXStamper.STAMP_SIZE)
-    lxm = types.SimpleNamespace(message_id=message_id, stamp=stamp, stamp_value=None)
-    if not LXMessage.validate_stamp(lxm, cost):
-        fail("§5.7.2 validate_stamp rejected a stamp valid against the non-expanded workblock")
-    print(f"PASS §5.7.2 LXMessage.validate_stamp accepts a non-expanded-workblock stamp "
-          f"(value {lxm.stamp_value}) that the expanded workblock rejects")
+    for want_expanded in (False, True):
+        form = "expanded (legacy)" if want_expanded else "non-expanded"
 
-    # Propagation stamp (LXStamper.validate_pn_stamp)
-    lxm_data = os.urandom(LXMessage.LXMF_OVERHEAD + 64)
-    transient_id = RNS.Identity.full_hash(lxm_data)
-    pn_stamp = find_ne_only_stamp(transient_id, cost, LXStamper.WORKBLOCK_EXPAND_ROUNDS_PN, LXStamper.STAMP_SIZE)
-    tid, data, value, st = LXStamper.validate_pn_stamp(lxm_data + pn_stamp, cost)
-    if tid != transient_id or data != lxm_data or st != pn_stamp:
-        fail("§5.7.2 validate_pn_stamp rejected a non-expanded-workblock propagation stamp")
-    print("PASS §5.7.2 validate_pn_stamp accepts a non-expanded-workblock propagation stamp")
+        # Message stamp (LXMessage.validate_stamp)
+        message_id = os.urandom(32)
+        stamp = find_one_form_stamp(message_id, cost, L.WORKBLOCK_EXPAND_ROUNDS_LEGACY, L.STAMP_SIZE, want_expanded)
+        lxm = types.SimpleNamespace(message_id=message_id, stamp=stamp, stamp_value=None)
+        if not LXMessage.validate_stamp(lxm, cost):
+            fail(f"§5.7.2 validate_stamp rejected a stamp valid only against the {form} workblock")
 
-    # Peering key (LXStamper.validate_peering_key)
-    peering_id = os.urandom(32)
-    key = find_ne_only_stamp(peering_id, cost, LXStamper.WORKBLOCK_EXPAND_ROUNDS_PEERING, LXStamper.STAMP_SIZE)
-    if not LXStamper.validate_peering_key(peering_id, key, cost):
-        fail("§5.8.4 validate_peering_key rejected a non-expanded-workblock peering key")
-    print("PASS §5.8.4 validate_peering_key accepts a non-expanded-workblock peering key")
+        # Propagation stamp (LXStamper.validate_pn_stamp)
+        lxm_data = os.urandom(LXMessage.LXMF_OVERHEAD + 64)
+        transient_id = RNS.Identity.full_hash(lxm_data)
+        pn_stamp = find_one_form_stamp(transient_id, cost, L.WORKBLOCK_EXPAND_ROUNDS_PN_LEGACY, L.STAMP_SIZE, want_expanded)
+        tid, data, value, st = L.validate_pn_stamp(lxm_data + pn_stamp, cost)
+        if tid != transient_id or data != lxm_data or st != pn_stamp:
+            fail(f"§5.7.2 validate_pn_stamp rejected a {form}-only propagation stamp")
 
-    # Generation still uses the expanded workblock.
+        # Peering key (LXStamper.validate_peering_key)
+        peering_id = os.urandom(32)
+        key = find_one_form_stamp(peering_id, cost, L.WORKBLOCK_EXPAND_ROUNDS_PEERING_LEGACY, L.STAMP_SIZE, want_expanded)
+        if not L.validate_peering_key(peering_id, key, cost):
+            fail(f"§5.8.4 validate_peering_key rejected a {form}-only peering key")
+        print(f"PASS §5.7.2/§5.8.4 message stamps, propagation stamps and peering keys valid only over "
+              f"the {form} workblock are accepted")
+
+    # Generation uses the bare material (LXMF >= 1.3.2).
     gen_id = os.urandom(32)
     gen_cost = 4
-    stamp, value = LXStamper.generate_stamp(gen_id, gen_cost)
-    if stamp is None or len(stamp) != LXStamper.STAMP_SIZE:
+    stamp, value = L.generate_stamp(gen_id, gen_cost)
+    if stamp is None or len(stamp) != L.STAMP_SIZE:
         fail(f"§5.7.2 generate_stamp returned {stamp!r}")
-    if not Stamps.stamp_valid(stamp, gen_cost, LXStamper.stamp_workblock(gen_id)):
-        fail("§5.7.2 generate_stamp output is not valid against the expanded workblock; "
-             "LXMF <= 1.2 receivers would reject it")
-    print(f"PASS §5.7.2 generate_stamp still emits expanded-workblock stamps "
-          f"(cost {gen_cost}, value {value})")
+    if not Stamps.stamp_valid(stamp, gen_cost, gen_id):
+        fail("§5.7.2 generate_stamp output is not valid against the non-expanded workblock")
+    print(f"PASS §5.7.2 generate_stamp emits non-expanded-workblock stamps (cost {gen_cost}, value {value}); "
+          "LXMF <= 1.2 receivers, which only check the expanded form, reject them")
 
 
 # --- 4. propagation-node announce --------------------------------------------
 
 def pn_app_data(cost, flex, peering):
+    meta = {LXMF.PN_META_IMPL_NAME: "lxmd", LXMF.PN_META_VERSION: "0.0.0"}
     stub = types.SimpleNamespace(
-        get_propagation_node_announce_metadata=lambda: {},
+        get_propagation_node_announce_metadata=lambda: meta,
         propagation_node=True, from_static_only=False,
         propagation_stamp_cost=cost, propagation_stamp_cost_flexibility=flex,
         peering_cost=peering, propagation_per_transfer_limit=256,
@@ -192,8 +209,12 @@ def verify_pn_announce_shape():
     bad7 = umsgpack.packb(data[:7] + ["not a list"])
     if H.pn_announce_data_is_valid(bad7):
         fail("§5.8.5 a non-list element [7] was accepted")
+    for missing in (LXMF.PN_META_IMPL_NAME, LXMF.PN_META_VERSION):
+        d = list(data); d[6] = {k: v for k, v in data[6].items() if k != missing}
+        if H.pn_announce_data_is_valid(umsgpack.packb(d)):
+            fail(f"§5.8.5 an announce whose metadata lacks key {missing:#04x} was accepted (LXMF >= 1.3.2 rejects it)")
     print("PASS §5.8.5 readers need >= 7 elements, prefer [7], fall back to [5], "
-          "and reject a malformed [7]")
+          "reject a malformed [7], and reject metadata without PN_META_IMPL_NAME / PN_META_VERSION")
 
 
 # --- 5. delivery announce reader ---------------------------------------------
@@ -213,6 +234,11 @@ def verify_router_constants_and_app_flag():
     if (LXMRouter.DELIVERY_LINK_COST, LXMRouter.PROPAGATION_LINK_COST) != (3.25, 3.25):
         fail(f"§5.8.1 link costs = {(LXMRouter.DELIVERY_LINK_COST, LXMRouter.PROPAGATION_LINK_COST)}, "
              f"expected (3.25, 3.25)")
+    costs = (LXMRouter.PROPAGATION_COST, LXMRouter.PROPAGATION_COST_FLEX, LXMRouter.PROPAGATION_COST_MIN,
+             LXMRouter.PEERING_COST, LXMRouter.MAX_PEERING_COST)
+    if costs != (22.5, 3.0, 13.0, 23.2, 31.5):
+        fail(f"§5.8.5 (PROPAGATION_COST, _FLEX, _MIN, PEERING_COST, MAX_PEERING_COST) = {costs}, "
+             "expected (22.5, 3.0, 13.0, 23.2, 31.5) (LXMF >= 1.3.2)")
     if LXMRouter.PN_STAMP_THROTTLE != 300:
         fail(f"§5.8.2 PN_STAMP_THROTTLE = {LXMRouter.PN_STAMP_THROTTLE}, expected 300")
     if LXMPeer.ERROR_THROTTLED != 0xF6:
@@ -225,7 +251,8 @@ def verify_router_constants_and_app_flag():
     if "if self.from_static_only and not resource.app_flag_set():" not in gate:
         fail("§5.8.2 propagation_resource_advertised no longer exempts app-flagged "
              "Resources from the from_static_only check")
-    print("PASS §5.8.1/§5.8.2 link costs 3.25/3.25, PN_STAMP_THROTTLE = 300, propagation "
+    print("PASS §5.8.1/§5.8.2/§5.8.5 link costs 3.25/3.25, default costs 22.5 (flex 3, min 13) / peering 23.2 "
+          "(max 31.5), PN_STAMP_THROTTLE = 300, propagation "
           "uploads set the Resource app flag, and the flag bypasses from_static_only")
 
 
@@ -234,7 +261,7 @@ def main():
     init_minimal_rns()
     verify_integer_targets_are_legacy()
     verify_stamp_value_floor_is_legacy()
-    verify_non_expanded_acceptance()
+    verify_workblock_forms()
     verify_pn_announce_shape()
     verify_reader_does_not_validate_element_3()
     verify_router_constants_and_app_flag()

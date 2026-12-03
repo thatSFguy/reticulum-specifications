@@ -1,6 +1,6 @@
 # Flow: send an announce
 
-What happens chronologically when a node emits an announce — the periodic broadcast that lets the rest of the mesh discover or refresh a path to this destination. Pinned against **RNS 1.6.1**.
+What happens chronologically when a node emits an announce — the periodic broadcast that lets the rest of the mesh discover or refresh a path to this destination. Pinned against **RNS 1.6.2**.
 
 Out of scope: the relay-side rebroadcast (`forward-announce.md` — see [`../SPEC.md`](../SPEC.md) §12.3) and path-response announces (already covered in [`path-discovery.md`](path-discovery.md)).
 
@@ -10,18 +10,20 @@ Out of scope: the relay-side rebroadcast (`forward-announce.md` — see [`../SPE
 
 ### 1. Caller invokes `Destination.announce(app_data=...)`
 
-`RNS/Destination.py:286-305` → `def announce(self, app_data=None, path_response=False, attached_interface=None, tag=None, send=True):` (the public entry point only; the build is `_announce`, step 2). Triggers:
+`RNS/Destination.py:288-321` → `def announce(self, app_data=None, path_response=False, attached_interface=None, tag=None, send=True):` (the public entry point only; the build is `_announce`, step 2). Triggers:
 
 - Periodic re-announce loop (every 5-15 minutes per §7.5; LXMF runs this from `LXMRouter.jobs`).
 - Application-explicit announce (e.g. user clicks "announce now" in Sideband).
 - Path-response branch — see [`path-discovery.md`](path-discovery.md) step 6.
 
-**Since RNS 1.6, `announce()` may not emit anything yet.** Announces are stamped by default (`STAMP_DESTINATIONS = True`, [`../SPEC.md`](../SPEC.md) §4.7). If the destination has no stamp yet, `announce()` queues the work for the background stamper thread and returns `None` (`RNS/Destination.py:297-301` → `RNS.Transport.enqueue_stamped_announce(self, app_data=app_data, path_response=path_response,`). Only a destination that already holds a stamp builds and sends inline, through `_announce` (`RNS/Destination.py:307` → `def _announce(self`). Consequences an implementer driving upstream, or copying its behaviour, should know:
+**Since RNS 1.6.2, at most one announce per second.** If the current second is not later than the destination's last `announce_timebase` (step 2), `announce()` defers the call by 2.5 s on a background thread. If a deferred announce is already waiting, it drops the call and logs a warning (`RNS/Destination.py:299-311` → `if not path_response and send and int(time.time()) <= self.announce_timebase:`). Path responses and `send=False` are exempt ([`../SPEC.md`](../SPEC.md) §4.1).
+
+**Since RNS 1.6, `announce()` may not emit anything yet.** Announces are stamped by default (`STAMP_DESTINATIONS = True`, [`../SPEC.md`](../SPEC.md) §4.7). If the destination has no stamp yet, `announce()` queues the work for the background stamper thread and returns `None` (`RNS/Destination.py:313-317` → `RNS.Transport.enqueue_stamped_announce(self, app_data=app_data, path_response=path_response,`). Only a destination that already holds a stamp builds and sends inline, through `_announce` (`RNS/Destination.py:323` → `def _announce(self`). Consequences an implementer driving upstream, or copying its behaviour, should know:
 
 - **The first announce of a new destination is delayed** by the stamp's proof-of-work, generated to `DESTINATION_VALUE = 25.0` (`RNS/Transport.py:201` → `DESTINATION_VALUE           = 25.0`). Receivers require only `DESTINATION_COST = 23.5` by default (§4.7). In the verifier runs for this revision it took about two minutes of CPU. The stamp is then persisted (§4.7) and reused, so later announces go out immediately.
 - **Queued announces for one destination collapse.** The queue is keyed on `destination.hash`, and a new entry replaces any pending one for the same key (`RNS/Transport.py:1529-1538` → `def enqueue_stamped_announce(`, `:107-119` → `def put(self, priority, key, item):`). Path-response announces use key `None`, so they never collapse, and they run at the higher priority.
 - **A full queue drops the announce.** The limit is `STAMPER_AN_QUEUE_LENGTH = 32` pending destinations, and the drop is logged only at DEBUG.
-- `announce(send=False)` bypasses the queue and **blocks** in `_announce` until the stamp exists (`RNS/Destination.py:349` → `if not self._await_stamp():`). If stamp generation fails, it returns `None` and nothing is announced.
+- `announce(send=False)` bypasses the queue and **blocks** in `_announce` until the stamp exists (`RNS/Destination.py:367` → `if not self._await_stamp():`). If stamp generation fails, it returns `None` and nothing is announced.
 
 ### 2. Build `random_hash`
 
@@ -29,13 +31,13 @@ Out of scope: the relay-side rebroadcast (`forward-announce.md` — see [`../SPE
 random_hash = RNS.Identity.get_random_hash()[:5] + int(time.time()).to_bytes(5, "big")
 ```
 
-5 random bytes + 5 bytes big-endian uint40 unix-seconds timestamp per [`../SPEC.md`](../SPEC.md) §4.1 (`RNS/Destination.py:333` → `random_hash = RNS.Identity.get_random_hash()[0:5]+int(time.time()).to_bytes(5, "big")`). The timestamp is used by transit relays for path-table replay-ordering decisions per §4.5 step 6.3.
+5 random bytes + 5 bytes big-endian uint40 unix-seconds timestamp per [`../SPEC.md`](../SPEC.md) §4.1 (`RNS/Destination.py:349-350` → `random_hash = RNS.Identity.get_random_hash()[0:5]+announce_timebase.to_bytes(5, "big")`). Since RNS 1.6.2 the destination also records that second as `announce_timebase` (`:351` → `self.announce_timebase = announce_timebase`), which step 1 uses to defer same-second announces. The timestamp is used by transit relays for path-table replay-ordering decisions per §4.5 step 6.3.
 
 Since RNS 1.6 this timestamp is taken **before** step 3b waits for the stamp. On a destination's first announce it can therefore predate emission by the full proof-of-work time, which can be minutes. Receivers must not apply a freshness window to it ([`../SPEC.md`](../SPEC.md) §15).
 
 ### 3. Optional ratchet rotation
 
-If the destination has ratchets enabled (`destination.ratchets != None`), `rotate_ratchets()` runs (`RNS/Destination.py:250-264` → `new_ratchet = RNS.Identity._generate_ratchet()`):
+If the destination has ratchets enabled (`destination.ratchets != None`), `rotate_ratchets()` runs (`RNS/Destination.py:252-266` → `new_ratchet = RNS.Identity._generate_ratchet()`):
 
 ```python
 if now > self.latest_ratchet_time + self.ratchet_interval:
@@ -50,7 +52,7 @@ The new ratchet's public key is what gets included in this announce. `RATCHET_IN
 
 ### 3b. Append the stamp trailer (RNS ≥ 1.6)
 
-If no `app_data` was passed, the destination's `default_app_data` (bytes, or a callable returning bytes) is used. Then, with `STAMP_DESTINATIONS` on, `_announce` waits for the destination stamp and appends the 18-byte trailer of [`../SPEC.md`](../SPEC.md) §4.7 to `app_data` (`RNS/Destination.py:354` → `ext_payload = bytes([RNS.Identity.EXTPAYLOADMARKER, self.get_ext_flags()])+self.stamp+bytes([cost_bytes[1], cost_bytes[0]])`):
+If no `app_data` was passed, the destination's `default_app_data` (bytes, or a callable returning bytes) is used. Then, with `STAMP_DESTINATIONS` on, `_announce` waits for the destination stamp and appends the 18-byte trailer of [`../SPEC.md`](../SPEC.md) §4.7 to `app_data` (`RNS/Destination.py:372` → `ext_payload = bytes([RNS.Identity.EXTPAYLOADMARKER, self.get_ext_flags()])+self.stamp+bytes([cost_bytes[1], cost_bytes[0]])`):
 
 ```python
 app_data = (app_data or b"") + b"\xC1" + ext_flags + stamp(14) + lr_cost_frac + lr_cost_int
@@ -60,7 +62,7 @@ With no application `app_data` at all, `app_data` is exactly the 18-byte trailer
 
 ### 4. Build signed_data
 
-Per §4.2 (`RNS/Destination.py:359-360` → `signed_data = self.hash+self.identity.get_public_key()+self.name_hash+random_hash+ratchet`):
+Per §4.2 (`RNS/Destination.py:377-378` → `signed_data = self.hash+self.identity.get_public_key()+self.name_hash+random_hash+ratchet`):
 
 ```python
 signed_data = self.hash + self.identity.get_public_key() + self.name_hash + random_hash + ratchet
@@ -83,7 +85,7 @@ The `dest_hash` is **not** in `announce_data` even though it's in `signed_data` 
 
 ### 6. Cache the body for path-response replay
 
-`RNS/Destination.py:367` → `self.path_responses[tag] = [time.time(), announce_data]`: stored if a `tag` was supplied (path-response branch). The cache TTL is `PR_TAG_WINDOW = 30s` per §7.2.4 — same wire bytes served to multiple racing relays for dedup convergence.
+`RNS/Destination.py:385` → `self.path_responses[tag] = [time.time(), announce_data]`: stored if a `tag` was supplied (path-response branch). The cache TTL is `PR_TAG_WINDOW = 30s` per §7.2.4 — same wire bytes served to multiple racing relays for dedup convergence.
 
 ### 7. Construct and emit the Reticulum ANNOUNCE packet
 

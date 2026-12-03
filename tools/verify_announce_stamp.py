@@ -19,15 +19,19 @@ link-request stamp cost. This exercises upstream directly:
   4. The trailer is inside the signed data.
 
   5. Receive side (Identity.validate_announce), stamps enabled but not
-     enforced (the defaults):
+     enforced (the default through RNS 1.6.1; since 1.6.2 only reachable by
+     setting Transport.STAMPS_ENFORCED = False in code):
        - valid stamp       -> trailer stripped from recalled app_data,
                               lr_cost recalled
        - insufficient stamp-> announce still accepted, app_data kept
                               VERBATIM with the trailer, lr_cost None
        - reserved bit 7 of the last byte set -> not a stamp, kept verbatim
 
-  6. Enforced: insufficient -> "invalid_stamp", unstamped -> "no_stamp"
-     (with signal_stamp=True).
+  6. Enforced (the default since RNS 1.6.2): insufficient -> "invalid_stamp",
+     unstamped -> "no_stamp" (with signal_stamp=True).
+
+  7. Since RNS 1.6.2 `[stamps] enforce_stamps = no` does not turn
+     enforcement off: the config option can only set it.
 
 Low costs (6) keep generation instant; real defaults are
 DESTINATION_VALUE = 25.0 to emit, DESTINATION_COST = 23.5 to accept.
@@ -54,7 +58,10 @@ def fail(msg: str) -> None:
 def init_minimal_rns():
     cfg_dir = tempfile.mkdtemp(prefix="rns-verify-announce-stamp-")
     with open(os.path.join(cfg_dir, "config"), "w", encoding="utf-8") as f:
-        f.write("[reticulum]\nenable_transport = No\nshare_instance = No\n")
+        # enforce_stamps = no is here on purpose: S4.7 says it cannot turn
+        # enforcement off, and main() checks that it did not.
+        f.write("[reticulum]\nenable_transport = No\nshare_instance = No\n"
+                "[stamps]\nenforce_stamps = no\n")
     return RNS.Reticulum(configdir=cfg_dir, loglevel=0)
 
 
@@ -141,6 +148,7 @@ def verify_receive(T, dst, app, raw, stamp):
 
     saved = T.DESTINATION_COST
     T.DESTINATION_COST = 60.0
+    T.STAMPS_ENFORCED = False          # the RNS <= 1.6.1 default
     forget(dst.hash)
     if RNS.Identity.validate_announce(fresh(raw)) is not True:
         fail("S4.7 insufficient stamp rejected although enforcement is off")
@@ -182,7 +190,7 @@ def verify_receive(T, dst, app, raw, stamp):
             fail("S4.7 reserved bit 7 set: trailer was treated as a stamp")
     finally:
         T.STAMP_DESTINATIONS = True
-        T.STAMPS_ENFORCED = False
+        T.STAMPS_ENFORCED = True
     print("PASS S4.7 enforced unstamped -> 'no_stamp'; reserved bit 7 set -> not a stamp, kept verbatim")
 
 
@@ -193,13 +201,15 @@ def main():
     if not hasattr(T, "STAMPS_ENABLED") or not hasattr(RNS.Identity, "EXTPAYLOADMARKER"):
         fail("S4.7 this RNS has no announce stamps (added in RNS 1.6)")
     try:
-        if (T.STAMPS_ENABLED, T.STAMPS_ENFORCED, T.STAMP_DESTINATIONS) != (True, False, True):
+        if (T.STAMPS_ENABLED, T.STAMPS_ENFORCED, T.STAMP_DESTINATIONS) != (True, True, True):
             fail(f"S4.7 defaults (STAMPS_ENABLED, STAMPS_ENFORCED, STAMP_DESTINATIONS) = "
-                 f"{(T.STAMPS_ENABLED, T.STAMPS_ENFORCED, T.STAMP_DESTINATIONS)}, want (True, False, True)")
+                 f"{(T.STAMPS_ENABLED, T.STAMPS_ENFORCED, T.STAMP_DESTINATIONS)}, want (True, True, True) "
+                 "with `enforce_stamps = no` in the config (RNS >= 1.6.2)")
         if (T.DESTINATION_VALUE, T.DESTINATION_COST, T.LR_COST, T.STAMP_COST_CAP) != (25.0, 23.5, 12.5, 100):
             fail("S4.7 default (DESTINATION_VALUE, DESTINATION_COST, LR_COST, STAMP_COST_CAP) changed: "
                  f"{(T.DESTINATION_VALUE, T.DESTINATION_COST, T.LR_COST, T.STAMP_COST_CAP)}")
-        print("PASS S4.7 defaults: stamping on, enforcement off; value 25.0, cost 23.5, lr_cost 12.5, cap 100")
+        print("PASS S4.7 defaults: stamping on, enforcement ON even with `enforce_stamps = no`; "
+              "value 25.0, cost 23.5, lr_cost 12.5, cap 100")
         verify_constants()
         T.DESTINATION_VALUE = 6.0
         T.DESTINATION_COST = 6.0

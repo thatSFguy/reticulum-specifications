@@ -4,8 +4,10 @@ Verifier for SPEC.md S5.7 (LXMF stamps and tickets).
 Locks in the proof-of-work stamp and pre-shared ticket mechanisms by
 exercising upstream LXMF.LXMStamper directly:
 
-  1. Workblock construction is deterministic and roughly the documented
-     size (~768 KiB at 3000 rounds, scaled down here for test speed).
+  1. Workblock construction is deterministic. Since LXMF 1.3.2 / RNS 1.6.2
+     the default is NOT expanded (the workblock is the material itself);
+     the legacy expanded form, still accepted, is 3000 HKDF rounds of 256
+     bytes = 768,000 bytes.
 
   2. stamp_value() returns at least target_cost for a stamp that meets it
      (since RNS 1.6 the value is a float on a 1/256 grid whose floor is the
@@ -16,7 +18,9 @@ exercising upstream LXMF.LXMStamper directly:
      that doesn't.
 
   4. End-to-end LXMessage.validate_stamp(target_cost) accepts a freshly-
-     generated PoW stamp and rejects a tampered one.
+     generated PoW stamp and rejects a tampered one. A tamper is chosen
+     that an independent SHA-256 check says misses the target over both
+     workblocks; a random one-byte flip clears a 4-bit target 1 time in 16.
 
   5. End-to-end LXMessage.validate_stamp(target_cost, tickets=[...])
      accepts a stamp built via the ticket shortcut
@@ -62,15 +66,43 @@ def init_minimal_rns():
 
 
 def verify_workblock_deterministic():
-    """S5.7.2: workblock is HKDF-driven from material; same material
-    must produce identical workblocks every time."""
+    """S5.7.2: the default workblock (LXMF >= 1.3.2) is the material itself;
+    the legacy expanded one is HKDF-driven from the material and the same
+    material must produce identical workblocks every time."""
     material = b"test_message_id_32_bytes______!!"        # 32B
-    wb1 = LXStamper.stamp_workblock(material)
-    wb2 = LXStamper.stamp_workblock(material)
+    if LXStamper.WORKBLOCK_EXPAND_ROUNDS != 0 or LXStamper.WORKBLOCK_EXPAND_ROUNDS_LEGACY != 3000:
+        fail(f"S5.7.2 (WORKBLOCK_EXPAND_ROUNDS, _LEGACY) = "
+             f"{(LXStamper.WORKBLOCK_EXPAND_ROUNDS, getattr(LXStamper, 'WORKBLOCK_EXPAND_ROUNDS_LEGACY', None))}, "
+             "want (0, 3000) (LXMF >= 1.3.2)")
+    if LXStamper.stamp_workblock(material) != material:
+        fail("S5.7.2 the default workblock is not the bare material")
+    rounds = LXStamper.WORKBLOCK_EXPAND_ROUNDS_LEGACY
+    wb1 = LXStamper.stamp_workblock(material, expand_rounds=rounds)
+    wb2 = LXStamper.stamp_workblock(material, expand_rounds=rounds)
     if wb1 != wb2:
         fail("S5.7.2 workblock not deterministic for the same material")
-    print(f"PASS S5.7.2 workblock is deterministic ({len(wb1)} bytes generated)")
+    if len(wb1) != rounds * 256:
+        fail(f"S5.7.2 legacy workblock is {len(wb1)} bytes, want {rounds * 256}")
+    print(f"PASS S5.7.2 default workblock = the material; legacy {rounds}-round workblock is "
+          f"deterministic, {len(wb1)} bytes")
     return wb1
+
+
+def lz_meets(workblock, stamp, target_cost):
+    """Independent of upstream: does SHA-256(workblock || stamp) have at
+    least target_cost leading zero bits? (integer costs only)"""
+    d = hashlib.sha256(workblock + stamp).digest()
+    return 256 - int.from_bytes(d, "big").bit_length() >= target_cost
+
+
+def tamper_missing(stamp, target_cost, *workblocks):
+    """A one-byte change to stamp that misses target_cost over every workblock."""
+    for i in range(len(stamp)):
+        for bit in range(8):
+            t = stamp[:i] + bytes([stamp[i] ^ (1 << bit)]) + stamp[i+1:]
+            if not any(lz_meets(wb, t, target_cost) for wb in workblocks):
+                return t
+    fail("S5.7.2 no one-bit tamper of the stamp misses the target (should be ~impossible)")
 
 
 def verify_stamp_search_and_validate(target_cost=4):
@@ -106,8 +138,11 @@ def verify_stamp_search_and_validate(target_cost=4):
         fail(f"S5.7.2 stamp_value = {value}, want >= {target_cost}")
     print(f"PASS S5.7.2 stamp_value = {value} (>= target_cost = {target_cost})")
 
-    # Tamper a byte — must reject
-    tampered = bytes([stamp[0] ^ 0x01]) + stamp[1:]
+    if not lz_meets(workblock, stamp, target_cost):
+        fail("S5.7.2 stamp_valid accepted a stamp without target_cost leading zero bits")
+
+    # Tamper a bit so an independent check says it misses -- must reject
+    tampered = tamper_missing(stamp, target_cost, workblock)
     if LXStamper.stamp_valid(tampered, target_cost, workblock):
         fail("S5.7.2 tampered stamp was accepted")
     print("PASS S5.7.2 tampered stamp rejected")
@@ -139,8 +174,10 @@ def verify_lxmessage_validate_stamp(message_id, stamp, target_cost=4):
              f"at cost={target_cost}")
     print(f"PASS S5.7.4 LXMessage.validate_stamp accepts valid PoW stamp")
 
-    # Tamper and confirm rejection
-    lxm.stamp = bytes([stamp[0] ^ 0x01]) + stamp[1:]
+    # Tamper and confirm rejection. validate_stamp tries the bare message_id
+    # and then the legacy expanded workblock, so the tamper must miss both.
+    legacy = LXStamper.stamp_workblock(message_id, expand_rounds=LXStamper.WORKBLOCK_EXPAND_ROUNDS_LEGACY)
+    lxm.stamp = tamper_missing(stamp, target_cost, message_id, legacy)
     if lxm.validate_stamp(target_cost):
         fail("S5.7.4 LXMessage.validate_stamp accepted a tampered stamp")
     print("PASS S5.7.4 LXMessage.validate_stamp rejects tampered stamp")
@@ -174,7 +211,7 @@ def verify_ticket_shortcut(target_cost=4):
     # bare message_id) before the expanded one -- SPEC.md S5.7.2 -- so the
     # pinned stamp has to miss BOTH, or the wrong-ticket check below passes
     # for the wrong reason roughly 1 run in 16.
-    workblock = LXStamper.stamp_workblock(lxm.message_id)
+    workblock = LXStamper.stamp_workblock(lxm.message_id, expand_rounds=LXStamper.WORKBLOCK_EXPAND_ROUNDS_LEGACY)
     workblock_ne = LXStamper.stamp_workblock(lxm.message_id, no_expand=True)
     for _ in range(64):
         ticket = os.urandom(LXMessage.TICKET_LENGTH)              # 16B
