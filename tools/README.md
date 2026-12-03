@@ -74,7 +74,7 @@ error, so the list can't rot.
 
 ## Status
 
-Populated against RNS 1.6.2 / LXMF 1.3.2 (all 27 scripts re-run green at this pin):
+Populated against RNS 1.6.2 / LXMF 1.3.2 (all 29 scripts re-run green at this pin):
 
 | Script | Verifies SPEC.md section | Status |
 |---|---|---|
@@ -85,6 +85,7 @@ Populated against RNS 1.6.2 / LXMF 1.3.2 (all 27 scripts re-run green at this pi
 | `verify_announce_stamp.py` | §4.7 — the 18-byte announce-stamp trailer: layout, `lr_cost` byte order, unexpanded stamp material, signature coverage, strip-vs-keep on receive, enforcement on by default (and not disabled by `enforce_stamps = no`) since RNS 1.6.2 | ✅ |
 | `verify_app_data_dispatch.py` | §4.6 — app_data is opaque to RNS; LXMF's first-byte dispatch on non-LXMF payloads (returns `None` since LXMF 1.3); LXMF still parses app_data with the §4.7 trailer attached | ✅ |
 | `verify_announce_roundtrip.py` | §4.1, §4.2, §4.5 — announce body layout, signature, dest_hash recompute, tamper rejection; the `random_hash` timestamp falls inside the build window (it predates the stamp wait) | ✅ |
+| `verify_announce_timebase.py` | §4.1 — at most one announce per destination per second (RNS 1.6.2): a second call in the same second is deferred about 2.5 s with a later timebase, a third is dropped; path responses and `send=False` are exempt, but a `send=False` build still records the timebase | ✅ |
 | `verify_interface_discovery.py` | §4.8 — interface discovery announces through upstream's real producer and consumer: `name_hash`, `flags \|\| msgpack(info) \|\| stamp(32)` layout and key types, the unexpanded discovery stamp (zero bits counted independently; 20 rounds through RNS 1.6.1), receive-side rejections (no path, low stamp, tampering, bad type, integer latitude, an attached §4.7 trailer), the legacy 20-round stamp, and the encrypted form | ✅ |
 | `verify_lxmf_opportunistic.py` | §5.1, §5.2, §5.5, §5.6 — full identity → encrypt → decrypt → parse round-trip | ✅ |
 | `verify_blackhole_list.py` | §12.7 — blackhole lists: the `rnstransport.info.blackhole` destination (transport identity, link cost 5.25, `/list` open to all), the entry format and its msgpack body, that `/list` republishes learned entries, local-only persistence, subscriber merge and reload rules, the `source`-spoofing hazard, and announce refusal | ✅ |
@@ -94,6 +95,7 @@ Populated against RNS 1.6.2 / LXMF 1.3.2 (all 27 scripts re-run green at this pi
 | `verify_proof_packet.py` | §6.5 — implicit (64B) and explicit (96B) proof body forms, validator length-dispatch | ✅ |
 | `verify_link_handshake.py` | §6.1, §6.2, §6.3, §6.6 — LINKREQUEST/LRPROOF body order, link_id derivation, signalling | ✅ |
 | `verify_link_request_stamp.py` | §6.1.1 — link-request stamps: defaults (always stamp, enforce, since RNS 1.6.2), the stamped X25519 key on the initiator, the `LR_COST` fallback and enforcement on the responder | ✅ |
+| `verify_link_packet_callback.py` | §13.3 — `Link.set_packet_callback` delivery (RNS 1.6.2): one callback thread per link, callbacks one at a time in arrival order, `PACKET_MAX_PENDING` 2048, overflow drops the oldest and counts `inbound_dropped`, every packet proved under `PROVE_ALL` | ✅ |
 | `verify_link_lrrtt.py` | §6.4.2, §6.4.3 — LRRTT wire form, HEADER_1 header, dest_type=LINK, ctx=0xfe, link-form Token body, msgpack float64 plaintext | ✅ |
 | `verify_path_request.py` | §1.2 well-known hashes; §7.1–§7.2.1 path-request bytes captured at runtime (48 unstamped, 64 stamped, `transport_id` on every node), stamp zero bits counted independently, and the 32/48/64-byte ingress rule with enforcement off and on (on by default since RNS 1.6.2) | ✅ |
 | `verify_rnode_split.py` | §8.3 — RNode air-frame split-packet TX/RX state machines | ✅ |

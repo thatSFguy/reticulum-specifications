@@ -4,7 +4,7 @@ Known-good byte sequences that any Reticulum-compatible implementation should be
 
 ## Status
 
-Regenerated against the current `tools/requirements.txt` pin (RNS 1.6.1 / LXMF 1.3.1). `identities.json`, `lxmf.json` and `links.json` came out byte-identical to their earlier RNS 1.2.x generation; only the `*_version_at_generation` fields moved. **`announces.json` changed**: since RNS 1.6 every announce ends its `app_data` with the 18-byte stamp trailer (SPEC.md §4.7), so both vectors gained it and their signatures changed with it. The stamps are pinned inputs (`destination_stamp_hex`), so the file stays byte-deterministic:
+Regenerated against the current `tools/requirements.txt` pin (RNS 1.6.2 / LXMF 1.3.2); at 1.6.2 only the `*_version_at_generation` fields moved, and `links.json` gained a note that its LINKREQUEST is unstamped (an RNS 1.6.2 responder would refuse it). At RNS 1.6.1: `identities.json`, `lxmf.json` and `links.json` came out byte-identical to their earlier RNS 1.2.x generation; only the `*_version_at_generation` fields moved. **`announces.json` changed**: since RNS 1.6 every announce ends its `app_data` with the 18-byte stamp trailer (SPEC.md §4.7), so both vectors gained it and their signatures changed with it. The stamps are pinned inputs (`destination_stamp_hex`), so the file stays byte-deterministic:
 
 - ✅ `identities.json` — Alice + Bob identity vectors (regenerator: `../tools/regen_identities.py`, verifier: `../tools/verify_destination_hash.py`).
 - ✅ `announces.json` — two announce vectors (no-ratchet + with-ratchet) signed by Alice (regenerator: `../tools/regen_announces.py`, verifier: `../tools/verify_announce_roundtrip.py`).
