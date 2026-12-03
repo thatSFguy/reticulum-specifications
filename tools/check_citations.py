@@ -44,7 +44,7 @@ allowed to declare a stale pin, with a reason; an exemption that is no
 longer needed is itself an error, so the list cannot go stale.
 
 Sources outside the pinned install (NomadNet unless nomadnet is importable,
-microReticulum, RNode_Firmware) cannot be resolved here and are counted as
+RNode_Firmware) cannot be resolved here and are counted as
 skipped rather than failed.
 
 Exit code 0 when there are no errors, 1 otherwise. --strict promotes
