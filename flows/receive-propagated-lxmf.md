@@ -50,8 +50,8 @@ link.request("/get", data, response_callback=on_message_list)
 The propagation node's `message_get_request` handler at `LXMF/LXMRouter.py:1704-1726` → `def message_get_request(self,` walks `propagation_entries` for messages keyed to the requester's destination_hash and returns:
 
 ```python
-[ [transient_id_1(16), size_1(int)],
-  [transient_id_2(16), size_2(int)],
+[ [transient_id_1(32), size_1(int)],
+  [transient_id_2(32), size_2(int)],
   ... ]                                                          # sorted by size ascending
 ```
 
@@ -70,8 +70,8 @@ data = [wanted_ids, have_ids, transfer_limit_kb]
 link.request("/get", data, response_callback=on_message_batch)
 ```
 
-- `wanted_ids` — list of 16-byte transient_ids to deliver.
-- `have_ids` — list of 16-byte transient_ids the recipient already has stored locally; the propagation node deletes these from its store as a side effect (§5.8.3 "ack and purge").
+- `wanted_ids` — list of 32-byte transient_ids to deliver.
+- `have_ids` — list of 32-byte transient_ids the recipient already has stored locally; the propagation node deletes these from its store as a side effect (§5.8.3 "ack and purge").
 - `transfer_limit_kb` — optional cap on total bytes the recipient is willing to receive in one batch.
 
 ### 6. Propagation node returns a flat list of message bodies

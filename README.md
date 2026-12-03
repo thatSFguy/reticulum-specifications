@@ -33,6 +33,57 @@ As content grows, `SPEC.md` will be split into per-layer files (packet header, i
 
 Errata that may invalidate code built against an earlier revision of `SPEC.md`. Newest first. Feature additions and ordinary edits live in `git log` — this section is reserved for cases where the spec said one thing, that turned out to be wrong, and an implementer who pulled the bad version needs to fix their code.
 
+- **2026-12-03 — §11.4: `ALLOW_ALL` and `ALLOW_LIST` had their values swapped.**
+  The table gave `ALLOW_LIST = 0x01` and `ALLOW_ALL = 0x02`. Upstream has `ALLOW_ALL = 0x01` and `ALLOW_LIST = 0x02` (`RNS/Destination.py:76-78`). The values never go on the wire, so this matters only to code that mirrors upstream's API, where the swap would open a private handler to everyone or close a public one. The table also described `ALLOW_NONE` as a testing stub; it is the **default** when `register_request_handler` is called without `allow=`, so such a handler never answers. Now covered by `tools/verify_link_request_response.py`.
+
+- **2026-12-03 — §8.6.4: the AutoInterface discovery packet is a 32-byte token, not a msgpack blob.**
+  §8.6.4 said the discovery body was "a small msgpack blob" with the group hash, MTU and an IFAC seal. Upstream sends exactly `SHA-256(group_id ‖ link_local_address)`, 32 bytes, and the receiver accepts a peer only if that equals the hash recomputed from the datagram's **source** address (`RNS/Interfaces/AutoInterface.py:504-507`, `:368-372`). An implementation built from the old text never peers with upstream. Also corrected: the unicast discovery port (29717) carries this same token as **reverse peering** every 5.2 s, not "per-interface probes"; discovery involves no IFAC (§8.6.6). Now covered by `tools/verify_auto_interface.py`.
+
+- **2026-12-03 — §5.8.2: propagation `transient_id`s are 32 bytes, not 16.**
+  §5.8.2 defined `transient_id` as `SHA256(lxmf_data)[:16]`, and `flows/receive-propagated-lxmf.md` repeated the 16-byte size. Upstream uses the full hash (`LXMF/LXMRouter.py:2837` → `transient_id = RNS.Identity.full_hash(lxmf_data)`), which §5.8.3 already said. Truncated ids never match, so `/offer` asks for everything and a `have_ids` purge deletes nothing.
+
+- **2026-12-03 — §5.8.4: the peering key is over receiver ‖ offerer identity hashes.**
+  The spec showed `peering_id = self.identity.hash + remote_identity.hash` and said "each compute". That line is the **receiver's** check. An offerer reading it from its own side builds offerer ‖ receiver, which is rejected with `ERROR_INVALID_KEY` (`0xf3`). The offerer must use receiver ‖ offerer (`LXMF/LXMPeer.py:260`). Both are 16-byte identity hashes, not destination hashes. Also: `0xf4` is returned only for a non-list payload; a list shorter than 2 gets no response. Now covered by `tools/verify_propagation_offer.py`.
+
+- **2026-12-03 — §6.7.6: LINKIDENTIFY's public key is X25519 first, then Ed25519.**
+  §6.7.6 described the 64-byte public key as "Ed25519 ‖ X25519". It is `get_public_key()`, which is X25519 ‖ Ed25519 (`RNS/Identity.py:1114`), as §1.1 says. With the halves swapped, signature checks fail and every `ALLOW_LIST` request is refused.
+
+- **2026-12-03 — §6.7.2: a stale link gets a 5 s grace before teardown.**
+  §6.7.2 said `STALE → CLOSED` runs on the next watchdog pass "without consulting" the grace period. Upstream sleeps `RTT × 4 + 5` s capped at `WATCHDOG_MAX_SLEEP = 5`, so 5 s, and any inbound link packet in that window puts the link back to `ACTIVE` (`RNS/Link.py:866-868`, `:888`, `:1060`). §6.7.1's keepalive trigger was also incomplete: it uses the latest of last inbound, last proof and activation time, and also fires on outbound idleness.
+
+- **2026-12-03 — §6.8.4: Channel receivers never request retransmits.**
+  §6.8.4 said the receiver uses sequence numbers to "request retransmits". There is no such message. The sender resends on proof timeout, with a backoff of `1.5^(tries−1)`, and **tears the link down** after 5 transmissions (`RNS/Channel.py:455-476`). The link proves every CHANNEL packet before the channel checks its sequence, so an envelope dropped as out-of-window still counts as delivered.
+
+- **2026-12-03 — §7.5: path tables do not expire entries "after a few minutes".**
+  A used path lasts `PATH_TIMEOUT` = one week (§12.4.1). What does expire quickly, since RNS 1.6, is a path nobody has used: 12 min on a leaf, 1.75 h on a transport node (§12.4.2).
+
+- **2026-12-03 — §2.1 / new §2.6: IFAC was under-specified, and the field offset was off by one.**
+  §2.1 placed the IFAC field "immediately after byte 2". It starts **at** offset 2. §2.1 also never said that on an IFAC interface the flags bits 6–0, the hops byte and the whole body are XOR-masked on the wire, so a parser reading `header_type` from wire byte 0 got garbage. The key derivation, the choice of signature bytes and the mask were not documented at all, so the spec alone could not produce a working IFAC implementation. The new §2.6 defines them, and `tools/verify_ifac.py` checks them byte for byte.
+
+- **2026-12-03 — §4.5 step 6.3: equal-or-fewer hops do not always replace a path.**
+  The spec said an announce with equal or fewer hops always wins. Upstream replaces only if the announce's random blob is new **and** its emission time is strictly newer; otherwise only the same emission on a higher-gravity interface wins. The more-hops and unresponsive-path rules are now spelled out, including that `announce_prefilter` drops an older announce even for an expired path. Now covered by `tools/verify_transport_paths.py`.
+
+- **2026-12-03 — §6.6.3 / §12.2.4: how relays clamp the link MTU.**
+  The pseudocode clamped on the *receiving* interface's `HW_MTU` and fell back to `Reticulum.MTU`, and the text said the responder takes the min with its own view. Upstream relays compare the request's value with both the **outbound** and the receiving interface and set `min(next hop, previous hop)`. If the outbound interface has no `HW_MTU`, or does not autoconfigure or fix its MTU, they **strip** the signalling bytes instead. The responder echoes what arrives, with no clamp of its own.
+
+- **2026-12-03 — §6.7.1 / §6.7.5: keepalive replies are conditional.**
+  The spec said a responder MUST answer every `0xFF` ping. Upstream answers only when it has sent nothing for one keepalive interval (`RNS/Link.py:1254`). It also said any inbound packet refreshes `last_inbound`; an initiator drops an inbound `0xFF` before that (`:1051`). §6.7.5's summary is rewritten to match.
+
+- **2026-12-03 — §10: Resource details.**
+  - An RCL arriving at the initiator sets status `REJECTED` (0x09), not `FAILED`. A receiver that gets an ICL answers with an RCL.
+  - Resource parts (context 0x01) are **not** encrypted by the packet layer: each is a raw slice of the resource's single link Token. §10.3 said all resource packets use the link key, contradicting §10.6.
+  - Part slicing uses the per-link `sdu`, not the `SDU` fallback constant.
+  - For a split resource, the advertisement's `d` is the total size of all segments.
+  
+  Now covered by `tools/verify_resource_wire.py`.
+
+- **2026-12-03 — §12.4 / §16.2 / §4.5: path-table field and announce queue values.**
+  - Path-table field [6] is the announce's 32-byte `packet_hash`, not the packet.
+  - `MAX_HELD_ANNOUNCES` is 64, not 256.
+  - `MAX_QUEUED_ANNOUNCES` is 4096, not "~64".
+  - `IC_BURST_FREQ_NEW` / `IC_BURST_FREQ` are 3 / 10 Hz, not 6 / 35.
+  - The §9.7 and troubleshooting claims that paths expire "within minutes" are corrected as in §7.5.
+
 - **2026-11-24 — §6.6.6: disabling link MTU discovery does not remove the signalling bytes.**
   §6.6.6 said `link_mtu_discovery = No` makes the initiator "skip signalling", so its LINKREQUESTs would be the 64-byte form. Upstream's `else` branch still appends signalling bytes, encoding `Reticulum.MTU` (`RNS/Link.py::Link.__initiate` → `else: signalling_bytes = Link.signalling_bytes(RNS.Reticulum.MTU, self.mode)`; identical in `Link.__init__` at RNS 1.5.7). So an upstream originator always sends 67 bytes, and the `mode` bits always ride along. The 64-byte form appears only when a **relay** strips the signalling because its outbound interface has no `HW_MTU` or no MTU autoconfiguration (`RNS/Transport.py:2446-2454` → `if outbound_interface.HW_MTU == None:`, present at both pins). A receiver that took the old text to mean "67 bytes only from discovery-enabled peers" and keyed the link mode off packet length got the mode wrong. Both lengths remain mandatory to accept (§6.6.4).
 
