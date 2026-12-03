@@ -2,11 +2,11 @@
 
 A byte-level reference for implementing Reticulum-compatible clients. This document focuses on what implementations need to interop with the canonical Python implementation ([`markqvist/Reticulum`](https://github.com/markqvist/Reticulum) and [`markqvist/LXMF`](https://github.com/markqvist/LXMF)) plus the existing client ecosystem (Sideband, Nomadnet, MeshChat, the various firmware projects).
 
-**Last verified against:** `RNS 1.6.1` / `LXMF 1.3.1` (pinned in [`tools/requirements.txt`](tools/requirements.txt), the verifier environment) and `NomadNet 1.5.1` (pinned separately in [`tools/requirements-docs.txt`](tools/requirements-docs.txt) — §11.6 is informational, and no verifier runs against it), plus these non-pip sources, checked at the commits named: `markqvist/RNode_Firmware@d39339f` (2026-04-24), `attermann/microReticulum@40fa628` (2026-07-20), `thatSFguy/reticulum-lora-repeater@4adb57b` (2026-06-24). Each section's source citations were re-checked against these versions; runtime verifiers in [`tools/`](tools/) lock the wire-format claims in against actually-running upstream code. When you upgrade past these, re-run every `tools/verify_*.py` and look for `FAIL`s.
+**Last verified against:** `RNS 1.6.2` / `LXMF 1.3.2` (pinned in [`tools/requirements.txt`](tools/requirements.txt), the verifier environment) and `NomadNet 1.5.2` (pinned separately in [`tools/requirements-docs.txt`](tools/requirements-docs.txt) — §11.6 is informational, and no verifier runs against it), plus these non-pip sources, checked at the commits named: `markqvist/RNode_Firmware@d39339f` (2026-04-24), `attermann/microReticulum@40fa628` (2026-07-20), `thatSFguy/reticulum-lora-repeater@4adb57b` (2026-06-24). Each section's source citations were re-checked against these versions; runtime verifiers in [`tools/`](tools/) lock the wire-format claims in against actually-running upstream code. When you upgrade past these, re-run every `tools/verify_*.py` and look for `FAIL`s.
 
 Source citations refer to the standard `pip install rns lxmf` install layout (`RNS/`, `LXMF/`).
 
-**Version markers.** This revision was produced by comparing the current pins with the ones they replaced (through RNS 1.5.7 / LXMF 1.2.1). Intermediate releases were never installed. So "since RNS 1.6", "RNS ≥ 1.6" or "LXMF 1.3" means *present at the current pin and absent at the previous one*. Whether a given change first shipped in the `.0` release of that minor version or in a later point release is not established. The exception is a version that upstream's own source names, which is quoted where it is used (e.g. §7.1, "From version 1.6.0, path requests always carry transport ID"). Interop decisions should key off what a peer *emits* (announce element counts, payload lengths, the `0xC1` marker), not off an assumed version boundary.
+**Version markers.** The RNS 1.6 / LXMF 1.3 material was produced by comparing those pins with the ones they replaced (through RNS 1.5.7 / LXMF 1.2.1), and the intermediate releases were never installed. Changes marked "since RNS 1.6.2" or "LXMF 1.3.2" are exact: they come from a direct diff of 1.6.1 → 1.6.2 and 1.3.1 → 1.3.2. So "since RNS 1.6", "RNS ≥ 1.6" or "LXMF 1.3" means *present at the current pin and absent at the previous one*. Whether a given change first shipped in the `.0` release of that minor version or in a later point release is not established. The exception is a version that upstream's own source names, which is quoted where it is used (e.g. §7.1, "From version 1.6.0, path requests always carry transport ID"). Interop decisions should key off what a peer *emits* (announce element counts, payload lengths, the `0xC1` marker), not off an assumed version boundary.
 
 <details>
 <summary><b>Contents</b> — click to expand the per-section table of contents (regenerate with <code>python tools/_gen_toc.py</code>)</summary>
@@ -340,7 +340,7 @@ bit 3-2 : destination_type (0 = SINGLE, 1 = GROUP, 2 = PLAIN, 3 = LINK)
 bit 1-0 : packet_type      (0 = DATA, 1 = ANNOUNCE, 2 = LINKREQUEST, 3 = PROOF)
 ```
 
-Each subfield is **1 bit** (or 2 for `destination_type` / `packet_type`). Upstream's parser extracts them with these masks (`RNS/Packet.py:260-264` → `self.header_type = (self.flags` in RNS 1.6.1):
+Each subfield is **1 bit** (or 2 for `destination_type` / `packet_type`). Upstream's parser extracts them with these masks (`RNS/Packet.py:260-264` → `self.header_type = (self.flags` in RNS 1.6.2):
 
 ```python
 self.header_type      = (self.flags & 0b01000000) >> 6     # bit 6 only
@@ -350,7 +350,7 @@ self.destination_type = (self.flags & 0b00001100) >> 2
 self.packet_type      = (self.flags & 0b00000011)
 ```
 
-Bit 7 (`ifac_flag`) is set immediately before transmission when the egress interface has an IFAC identity attached. In RNS 1.6.1 `Transport.transmit` (`RNS/Transport.py:1627-1633` → `def transmit(interface,`) delegates this to `Transport.handle_outgoing_ifac` (`RNS/Transport.py:1575-1593` → `def handle_outgoing_ifac(interface,`); through RNS 1.5.0 the same code was inline in `transmit` itself. The setter is unambiguous:
+Bit 7 (`ifac_flag`) is set immediately before transmission when the egress interface has an IFAC identity attached. In RNS 1.6.2 `Transport.transmit` (`RNS/Transport.py:1627-1633` → `def transmit(interface,`) delegates this to `Transport.handle_outgoing_ifac` (`RNS/Transport.py:1575-1593` → `def handle_outgoing_ifac(interface,`); through RNS 1.5.0 the same code was inline in `transmit` itself. The setter is unambiguous:
 
 ```python
 # RNS/Transport.py:1585, 1592
@@ -399,11 +399,11 @@ if path_entry[IDX_PT_HOPS] > 1:
 
 Since RNS 1.3.7 the "hops byte unchanged" line carries a conditional: when the node has the `local_hops_delta` privacy option enabled, the emitted hops byte is the node's random delta instead of the packet's own value (`RNS/Transport.py:1699-1704` → `if path_entry[IDX_PT_HOPS] > 1:`) — see §2.4.
 
-For destinations 0 or 1 hops away, the originator may stay HEADER_1 — the receiving rnsd auto-fills the transport_id when the destination matches a local client (`for_local_client` branch at `RNS/Transport.py:2346` → `for_local_client = (packet.packet_type` in RNS 1.6.1). Implementations that always emit HEADER_1 will silently fail to deliver to multi-hop destinations even with a known path.
+For destinations 0 or 1 hops away, the originator may stay HEADER_1 — the receiving rnsd auto-fills the transport_id when the destination matches a local client (`for_local_client` branch at `RNS/Transport.py:2346` → `for_local_client = (packet.packet_type` in RNS 1.6.2). Implementations that always emit HEADER_1 will silently fail to deliver to multi-hop destinations even with a known path.
 
 ### 2.4 Hop count
 
-Byte 1 is `hops`, an 8-bit counter that each transit relay increments by 1. `0` for a packet still on the originator (but see the hops-delta callout below). Valid wire values are `0`–`127`: since RNS 1.3.8, `Packet.unpack` raises on `hops >= Transport.PATHFINDER_M` (= 128, the maximum path length — `RNS/Transport.py:162` → `PATHFINDER_M = 128` in RNS 1.6.1), so a packet arriving with `hops ≥ 128` is dropped as malformed (`RNS/Packet.py::unpack` → `if self.hops`; verified by `tools/verify_packet_header.py`). Implementations SHOULD enforce the same bound on receive.
+Byte 1 is `hops`, an 8-bit counter that each transit relay increments by 1. `0` for a packet still on the originator (but see the hops-delta callout below). Valid wire values are `0`–`127`: since RNS 1.3.8, `Packet.unpack` raises on `hops >= Transport.PATHFINDER_M` (= 128, the maximum path length — `RNS/Transport.py:162` → `PATHFINDER_M = 128` in RNS 1.6.2), so a packet arriving with `hops ≥ 128` is dropped as malformed (`RNS/Packet.py::unpack` → `if self.hops`; verified by `tools/verify_packet_header.py`). Implementations SHOULD enforce the same bound on receive.
 
 Since RNS 1.5.0 the same bound is also enforced on **emit**: `Packet.send()` returns `False` without packing when `hops >= PATHFINDER_M` (`RNS/Packet.py:299` → `if self.hops >= RNS.Transport.PATHFINDER_M: return`), and `Transport._outbound` rejects any packet with `hops > PATHFINDER_M-1` before interface selection (`RNS/Transport.py:1658` → `if packet.hops > Transport.PATHFINDER_M-1:`). A relay that has already bumped a packet to 128 hops therefore drops it instead of transmitting it. Implementations SHOULD enforce the bound on both send and receive.
 
@@ -411,7 +411,7 @@ Since RNS 1.5.0 the same bound is also enforced on **emit**: `Packet.send()` ret
 > the `local_hops_delta` originator-privacy option (RNS ≥ 1.3.7).**
 > When a node enables the `[reticulum]` config option
 > `local_hops_delta` (default off — `RNS/Reticulum.py:284` → `Reticulum.__local_hops_delta = False`, `:632-634` → `if option == "local_hops_delta":`
-> in RNS 1.6.1), it picks a random delta in `[2, 7]` once at startup
+> in RNS 1.6.2), it picks a random delta in `[2, 7]` once at startup
 > (`(random_byte % 6) + 2`, `RNS/Transport.py:449` → `if RNS.Reticulum.local_hops_delta():`) and emits packets
 > it originates with the hops byte set to that delta instead of `0`.
 > The delta applies when `packet.hops == 0`, the destination type is
@@ -435,7 +435,7 @@ Since RNS 1.5.0 the same bound is also enforced on **emit**: `Packet.send()` ret
 
 Single byte after the destination hash (offset 18 for HEADER_1, offset 34 for HEADER_2). Common values:
 
-Full context inventory from `RNS/Packet.py:72-92` → `NONE = 0x00 # Generic` (RNS 1.6.1):
+Full context inventory from `RNS/Packet.py:72-92` → `NONE = 0x00 # Generic` (RNS 1.6.2):
 
 | Hex | Name | Used for |
 |---|---|---|
@@ -457,7 +457,7 @@ Full context inventory from `RNS/Packet.py:72-92` → `NONE = 0x00 # Generic` (R
 | `0xFA` | KEEPALIVE | Link keepalive (sent periodically while a Link is idle) |
 | `0xFB` | LINKIDENTIFY | Backchannel-identify proof on an established Link (§5 backchannel) |
 | `0xFC` | LINKCLOSE | Link teardown notification |
-| `0xFD` | LINKPROOF | Defined but **not actually emitted** by upstream RNS 1.6.1. Both `Identity.prove` and `Link.prove_packet` build their proof packets with `context = NONE (0x00)` — the proof-ness is conveyed by `packet_type = PROOF (3)`, not by this context byte. Reserved for a future revision; see §6.5 |
+| `0xFD` | LINKPROOF | Defined but **not actually emitted** by upstream RNS 1.6.2. Both `Identity.prove` and `Link.prove_packet` build their proof packets with `context = NONE (0x00)` — the proof-ness is conveyed by `packet_type = PROOF (3)`, not by this context byte. Reserved for a future revision; see §6.5 |
 | `0xFE` | LRRTT | Link round-trip-time reply — initiator's link-activation packet (§6.4.2) |
 | `0xFF` | LRPROOF | Link request proof (§6.2) |
 
@@ -521,6 +521,8 @@ The 64-byte `public_key` is the X25519 || Ed25519 concat described in section 1.
 random_hash = RNS.Identity.get_random_hash()[0:5] + int(time.time()).to_bytes(5, "big")
 ```
 
+**At most one announce per destination per second (RNS ≥ 1.6.2).** `Destination.announce` remembers the timestamp of the last announce it built. A new announce whose `int(time.time())` is not later than that is **deferred by 2.5 s**. If one is already deferred, the new one is **dropped**, with a warning log (`RNS/Destination.py:299-311` → `if not path_response and send and int(time.time()) <= self.announce_timebase:`). Path responses (§7.2.4) and `send=False` builds are exempt. The reason: relays order announces by this timestamp (§4.5 step 6.3), and a second announce stamped with the same second loses to the first unless it arrives on a higher-gravity interface. An emitter that announces twice in one second, for example after an app-data change, should space the announces at least a second apart.
+
 Transit relays read the timestamp portion via `Transport.timebase_from_random_blob(random_blob) = int.from_bytes(random_blob[5:10], "big")` (`RNS/Transport.py:4443-4444` → `def timebase_from_random_blob(random_blob):`) to make ordering decisions when an inbound announce carries a higher hop count than the cached path: only newer-emitted announces can refresh the path table (see §4.5). 5 bytes of seconds covers ~34,000 years, so wraparound is not a near-term concern. Implementations MUST emit this exact format, including a clock value that's monotonically non-decreasing across announces from the same destination — clockless sender devices (per §9.6) may end up locked out of long-range path table updates.
 
 > ✅ **Resolved upstream (verified 2026-08-27).** Earlier revisions of this
@@ -561,17 +563,17 @@ Note that `dest_hash` is INCLUDED in the signed data even though it's not in the
 
 ### 4.3 `app_data` format for LXMF delivery destinations
 
-Upstream `LXMF/LXMRouter.py::get_announce_app_data` produces a **4-element** msgpack array as of LXMF 1.3 (verified against LXMF 1.3.1 by `tools/verify_announce_app_data.py`, which calls the producer itself):
+Upstream `LXMF/LXMRouter.py::get_announce_app_data` produces a **4-element** msgpack array as of LXMF 1.3 (verified against LXMF 1.3.2 by `tools/verify_announce_app_data.py`, which calls the producer itself):
 
 ```python
-# LXMF/LXMRouter.py::get_announce_app_data in LXMF 1.3.1
+# LXMF/LXMRouter.py::get_announce_app_data in LXMF 1.3.2
 stamp_cost = quantize_cost(delivery_destination.stamp_cost)         # float, 1/256 steps; None unless 0 < N < 100 (§5.7.4)
 supported_functionality = [SF_COMPRESSION]                          # LXMF/LXMF.py:143
 peer_data = [display_name, ceil(stamp_cost) if stamp_cost else None, supported_functionality, stamp_cost]
 return msgpack.packb(peer_data)
 ```
 
-(`LXMF/LXMRouter.py:1181` → `peer_data = [display_name, ceil(stamp_cost) if stamp_cost else None, supported_functionality, stamp_cost]`.)
+(`LXMF/LXMRouter.py:1183` → `peer_data = [display_name, ceil(stamp_cost) if stamp_cost else None, supported_functionality, stamp_cost]`.)
 
 | Element | Type | Meaning |
 |---|---|---|
@@ -580,7 +582,7 @@ return msgpack.packb(peer_data)
 | `[2]` | `list` | Supported-functionality flags |
 | `[3]` | `float64` or `nil` | The actual stamp cost, fractional, quantized to 1/256 (`RNS/Stamps.py::quantize_cost` → `return cost_from_fp(cost_to_fp(cost))`) |
 
-Element [3] is new in LXMF 1.3, along with fractional stamp costs (§5.7.4). Upstream marks it transitional: the source comment says it goes away "after 1.6.2", when element [1] is expected to carry the fractional value directly (`LXMF/LXMRouter.py:1180` → `# TODO: Transitional mechanism, remove after 1.6.2`). Rounding [1] up is what keeps older senders correct: a stamp that clears `ceil(c)` also clears `c`. The array has 4 elements even when no stamp is required; [1] and [3] are then both `nil`.
+Element [3] is new in LXMF 1.3, along with fractional stamp costs (§5.7.4). Upstream marks it transitional: the source comment says it goes away "after 1.6.2", when element [1] is expected to carry the fractional value directly (`LXMF/LXMRouter.py:1182` → `# TODO: Transitional mechanism, remove after 1.6.2`). LXMF 1.3.2, released with RNS 1.6.2, still emits it unchanged, so the removal is in a later release. Rounding [1] up is what keeps older senders correct: a stamp that clears `ceil(c)` also clears `c`. The array has 4 elements even when no stamp is required; [1] and [3] are then both `nil`.
 
 Wire bytes for `display_name = "Reticulum5"`, no stamp cost:
 
@@ -613,7 +615,7 @@ Encoding the display name as msgpack `bin` (`0xc4 NN`) is required for upstream 
 > reject announces once that change ships. It is not shipped at the current
 > pin, so a sender MUST still emit the 4-element form above.
 
-**The third element `[capability_flags]`** (a list; the only flag currently defined is `SF_COMPRESSION = 0x00` at `LXMF/LXMF.py:143` → `SF_COMPRESSION =`) **is emitted by the LXMF 1.0.x+ producer** — `LXMRouter.py:1178-1179` → `supported_functionality =` (LXMF 1.3.1) computes `supported_functionality = [SF_COMPRESSION]` and appends it to `peer_data`. Note this changed: the LXMF 0.9.7 producer computed the list but never appended it, so announces from `≤ 0.9.x` carry only 2 elements. The parser reads the element via `compression_support_from_app_data` (`LXMF/LXMF.py:201-213` → `def compression_support_from_app_data(app_data=None):`): a missing third element, or a non-list third element, is treated as "compression supported"; otherwise support is `SF_COMPRESSION in peer_data[2]`. Receivers MUST therefore accept the 2-element form (`≤ 0.9.x`), the 3-element form (LXMF 1.0–1.2) and the 4-element form (LXMF 1.3+) interchangeably, and MUST NOT reject an array because it has more elements than they expect.
+**The third element `[capability_flags]`** (a list; the only flag currently defined is `SF_COMPRESSION = 0x00` at `LXMF/LXMF.py:143` → `SF_COMPRESSION =`) **is emitted by the LXMF 1.0.x+ producer** — `LXMRouter.py:1180-1181` → `supported_functionality =` (LXMF 1.3.2) computes `supported_functionality = [SF_COMPRESSION]` and appends it to `peer_data`. Note this changed: the LXMF 0.9.7 producer computed the list but never appended it, so announces from `≤ 0.9.x` carry only 2 elements. The parser reads the element via `compression_support_from_app_data` (`LXMF/LXMF.py:201-213` → `def compression_support_from_app_data(app_data=None):`): a missing third element, or a non-list third element, is treated as "compression supported"; otherwise support is `SF_COMPRESSION in peer_data[2]`. Receivers MUST therefore accept the 2-element form (`≤ 0.9.x`), the 3-element form (LXMF 1.0–1.2) and the 4-element form (LXMF 1.3+) interchangeably, and MUST NOT reject an array because it has more elements than they expect.
 
 The parser also tolerates a 1-element msgpack array (just the name) and a raw UTF-8 string ("original announce format" branch at `LXMF/LXMF.py:152-154` → `def display_name_from_app_data(app_data=None):`) — see `LXMF/LXMF.py::display_name_from_app_data` for all four accepted shapes.
 
@@ -716,7 +718,7 @@ This rule means: **first-announcer-wins for any given destination_hash** within 
 
 #### 5. Blackhole list check
 
-Before signature verification, check `RNS.Transport.blackholed_identities`. (Since RNS 1.6 the only check that runs earlier is the stamp check of §4.7, which can reject an announce only when stamp enforcement is on.) An identity_hash on the blackhole list is dropped silently regardless of signature validity (`RNS/Identity.py:902-906` → `if len(RNS.Transport.blackholed_identities)`). This is operator-controlled state, not a wire feature, although the table can be filled from lists other nodes publish (§12.7).
+Before signature verification, check `RNS.Transport.blackholed_identities`. (Since RNS 1.6 the only check that runs earlier is the stamp check of §4.7. Since 1.6.2 it is enforced by default, so an unstamped or under-cost announce is refused before the blackhole list is consulted.) An identity_hash on the blackhole list is dropped silently regardless of signature validity (`RNS/Identity.py:902-906` → `if len(RNS.Transport.blackholed_identities)`). This is operator-controlled state, not a wire feature, although the table can be filled from lists other nodes publish (§12.7).
 
 Since RNS 1.5.0 `Identity.validate_announce` takes a third parameter,
 `signal_blackholed=False` (`RNS/Identity.py:757` → `def validate_announce(packet, only_validate_signature=False, signal_blackholed=False,`). With it set, a blackholed
@@ -759,7 +761,7 @@ An announce whose outer packet `context == PATH_RESPONSE (0x0B)` is the responde
 These are not wire-spec MUST rules but most working clients implement them; without them the implementation will misbehave in busy meshes:
 
 - **Per-interface ingress rate limiting.** When the inbound announce rate on an interface exceeds `IC_BURST_FREQ_NEW = 6 Hz` (interfaces less than 2 hours old) or `IC_BURST_FREQ = 35 Hz` (older), and the announced destination is **not** in `path_table` and **not** in `path_requests`, the announce is held in the interface's `held_announces` dict for later release rather than processed immediately. Released later in lowest-hop-count-first order. (`RNS/Interfaces/Interface.py:59-273` → `IA_FREQ_SAMPLES =`.) Without this, a flood of unknown-destination announces can drown out everything else.
-- **`random_blob` history cap.** The cached `random_blobs` list per destination is bounded by `Transport.MAX_RANDOM_BLOBS` (= 64 in RNS 1.6.1 at `RNS/Transport.py:243` → `MAX_RANDOM_BLOBS =`) to keep the path table from growing without bound under a long-lived destination's announce stream (`RNS/Transport.py:2720` → `random_blobs = random_blobs[-Transport.MAX_RANDOM_BLOBS:]`).
+- **`random_blob` history cap.** The cached `random_blobs` list per destination is bounded by `Transport.MAX_RANDOM_BLOBS` (= 64 in RNS 1.6.2 at `RNS/Transport.py:243` → `MAX_RANDOM_BLOBS =`) to keep the path table from growing without bound under a long-lived destination's announce stream (`RNS/Transport.py:2720` → `random_blobs = random_blobs[-Transport.MAX_RANDOM_BLOBS:]`).
 - **Self-announce filter.** §9.5 — drop announces where `destination_hash` matches one of the receiver's own destinations to avoid populating its own contact list with itself.
 
 #### 9. Source map for §4.5
@@ -784,7 +786,7 @@ These are not wire-spec MUST rules but most working clients implement them; with
 §4.3's `[name, stamp_cost, [flags]]` array is **LXMF's** convention for
 its own delivery destinations, not an RNS rule. To RNS, `app_data` is
 opaque bytes: `Destination.announce` appends whatever it is handed
-without examining it (`RNS/Destination.py:365` → `if app_data != None: announce_data += app_data`),
+without examining it (`RNS/Destination.py:383` → `if app_data != None: announce_data += app_data`),
 and `validate_announce` slices it back out to the end of the packet and
 stores it unparsed (`RNS/Identity.py:828` → `app_data = packet.data[keysize+name_hash_len+10+sig_len+ratchetsize:]`,
 recalled as bytes at `RNS/Identity.py:184-185` → `return app_data`).
@@ -836,7 +838,7 @@ does not fail loudly.
 
 ### 4.7 Announce stamps (RNS ≥ 1.6)
 
-Through RNS 1.5.7 an announce carried no proof-of-work. Since RNS 1.6, `Destination._announce` appends an 18-byte **extension payload** to the end of `app_data` by default (`RNS/Transport.py:194` → `STAMP_DESTINATIONS = True`). It holds a stamp over the destination's identity, and the cost that this destination requires on inbound link requests (§6.1). The trailer goes on before signing, so the §4.2 signature covers it (`RNS/Destination.py:354-357` → `ext_payload = bytes([RNS.Identity.EXTPAYLOADMARKER, self.get_ext_flags()])+self.stamp+bytes([cost_bytes[1], cost_bytes[0]])`):
+Through RNS 1.5.7 an announce carried no proof-of-work. Since RNS 1.6, `Destination._announce` appends an 18-byte **extension payload** to the end of `app_data` by default (`RNS/Transport.py:194` → `STAMP_DESTINATIONS = True`). It holds a stamp over the destination's identity, and the cost that this destination requires on inbound link requests (§6.1). The trailer goes on before signing, so the §4.2 signature covers it (`RNS/Destination.py:372-375` → `ext_payload = bytes([RNS.Identity.EXTPAYLOADMARKER, self.get_ext_flags()])+self.stamp+bytes([cost_bytes[1], cost_bytes[0]])`):
 
 ```
 app_data on the wire = [application app_data] || 0xC1 || ext_flags(1) || stamp(14) || lr_cost_frac(1) || lr_cost_int(1)
@@ -851,29 +853,31 @@ app_data on the wire = [application app_data] || 0xC1 || ext_flags(1) || stamp(1
 
 The `lr_cost` byte order is the opposite of `cost_to_bytes`, which returns `(integer, fraction)`. The default `LR_COST = 12.5` (`RNS/Transport.py:204` → `LR_COST = 12.5`) therefore ends the announce `80 0c`. 3.25 encodes as `40 03`.
 
-**The stamp.** `stamp` is a 14-byte value that makes `SHA-256(material || stamp)` meet the §5.7.2 target. `material` is `dest_hash || public_key(64) || name_hash(10)` (`RNS/Destination.py:381-382` → `return self.hash+self.identity.get_public_key()+self.name_hash`). The workblock is **not** expanded: it is the 90-byte material itself, not an HKDF inflation (`:273` → `expand_rounds=0, size=RNS.Identity.STAMPLENGTH`). Upstream generates to `DESTINATION_VALUE = 25.0` (`RNS/Transport.py:201` → `DESTINATION_VALUE = 25.0`). The material is fixed for the destination, so the stamp is computed once and persisted under `{storagepath}/stamps/` (`RNS/Stamps.py:961` → `DESTINATION_STAMP_EXTENSION = ".dstamp"`). Every later announce reuses it, so the work is per destination, not per announce. If `announce()` is called before the stamp exists, the announce is queued until generation finishes (`RNS/Transport.py:1529` → `def enqueue_stamped_announce(`).
+**The stamp.** `stamp` is a 14-byte value that makes `SHA-256(material || stamp)` meet the §5.7.2 target. `material` is `dest_hash || public_key(64) || name_hash(10)` (`RNS/Destination.py:399-400` → `return self.hash+self.identity.get_public_key()+self.name_hash`). The workblock is **not** expanded: it is the 90-byte material itself, not an HKDF inflation (`:275` → `expand_rounds=0, size=RNS.Identity.STAMPLENGTH`). Upstream generates to `DESTINATION_VALUE = 25.0` (`RNS/Transport.py:201` → `DESTINATION_VALUE = 25.0`). The material is fixed for the destination, so the stamp is computed once and persisted under `{storagepath}/stamps/` (`RNS/Stamps.py:961` → `DESTINATION_STAMP_EXTENSION = ".dstamp"`). Every later announce reuses it, so the work is per destination, not per announce. If `announce()` is called before the stamp exists, the announce is queued until generation finishes (`RNS/Transport.py:1529` → `def enqueue_stamped_announce(`).
 
 **Receive side.** With `STAMPS_ENABLED` (default `True`), `validate_announce` checks the last 18 bytes of any `app_data` that long (`RNS/Identity.py:857-877` → `ext_extended = (ext_anchor & 0x80) != 0`):
 
 1. If the first trailer byte is not `0xC1`, or bit 7 of the last byte is set, or the decoded `lr_cost` exceeds `STAMP_COST_CAP = 100`, the announce is treated as **unstamped**.
 2. Otherwise the stamp is validated against `required_value`. That is the receiving interface's `destination_cost`, which falls back to `Transport.DESTINATION_COST = 23.5` (`RNS/Transport.py:200` → `DESTINATION_COST = 23.5`; `RNS/Interfaces/Interface.py::destination_cost` → `else: return RNS.Transport.DESTINATION_COST`).
 3. **If the stamp is valid**, the trailer is cut off `app_data` (an empty remainder becomes `None`), and `stamp`, `stamp_value` and `lr_cost` are stored in `known_destinations` (§4.5 rule 6). `Identity.recall_link_cost` reads the `lr_cost`.
-4. **If it is not valid, or there is none**, `app_data` is stored **verbatim, trailer included**, and `lr_cost` is `None`. With `STAMPS_ENFORCED = False`, the default (`RNS/Transport.py:192` → `STAMPS_ENFORCED = False`), the announce is still accepted. With `[stamps] enforce_stamps = yes` it is rejected (`"no_stamp"` / `"invalid_stamp"`, §4.5 rule 5). Under enforcement the check runs before the blackhole check and before signature verification.
+4. **If it is not valid, or there is none**, the announce is **rejected** (`"no_stamp"` / `"invalid_stamp"`, §4.5 rule 5). Since RNS 1.6.2 enforcement is the default (`RNS/Transport.py:192` → `STAMPS_ENFORCED             = True`). Transport drops the announce silently, counted as filtered and not as a protocol violation (`RNS/Transport.py:2148-2150` → `elif announce_signature_valid == "no_stamp":      return packet.receiving_interface.filtered_announce()`). The check runs before the blackhole check and before signature verification. Through RNS 1.6.1 the default was `STAMPS_ENFORCED = False`. In that mode the announce is accepted with `app_data` stored **verbatim, trailer included**, and `lr_cost` is `None`.
+
+**Enforcement cannot be turned off from the config.** `[stamps] enforce_stamps` and the `enforce_stamps` constructor argument can only *set* enforcement. `enforce_stamps = no` leaves it on (`RNS/Reticulum.py:535-539` → `if value == True:`). Only code that assigns `RNS.Transport.STAMPS_ENFORCED = False` gets the 1.6.1 behaviour back. The same option also controls link-request enforcement (§6.1.1).
 
 Consequences for other implementations, all verified by `tools/verify_announce_stamp.py`:
 
 - **Every RNS 1.6 announce is 18 bytes longer**, including announces with no application `app_data`, which now carry exactly the trailer. A receiver that does not implement stamps sees these 18 bytes as the end of `app_data`. LXMF's own readers still work, because umsgpack ignores bytes after the first object (`tools/verify_app_data_dispatch.py`). A decoder that rejects trailing bytes, as the §4.6 probe advice recommends, rejects them. To strip the trailer, a receiver needs the marker check *and* stamp validation. Upstream strips it only when the stamp validates.
-- **The trailer is not self-delimiting.** It is recognised only by position and the `0xC1` marker. Upstream leaves it in place when a stamp is insufficient, so an upstream receiver configured with a higher `destination_cost` hands the trailer to its applications.
-- **Unstamped announces are accepted by default.** A sender that does not stamp interoperates with every upstream receiver until that receiver enables `enforce_stamps`.
+- **The trailer is not self-delimiting.** It is recognised only by position and the `0xC1` marker. With enforcement off, upstream leaves the trailer in place when a stamp is insufficient, so its applications see it. Under the 1.6.2 default such an announce is dropped instead.
+- **Unstamped announces are dropped by default since RNS 1.6.2.** A sender must stamp every announce, at a value of at least the receiver's `destination_cost` (default 23.5). Otherwise an RNS 1.6.2 node neither accepts the announce nor forwards it, and the sender learns nothing. This applies on every hop: an RNS 1.6.2 transport node between a non-stamping sender and an older receiver drops the announce too. Through RNS 1.6.1 unstamped announces were accepted unless the receiver set `enforce_stamps = yes`.
 - Stamp **costs and values are fractional** (`23.5`, `25.0`, `12.5`), so integer leading-zero arithmetic is not enough. See §5.7.2 for the fixed-point target.
 
 ### 4.8 Interface discovery announces (`rnstransport.discovery.interface`)
 
-An instance can advertise its own interfaces so that other nodes can find them and, optionally, connect to them automatically. The advertisement is an ordinary announce (§4.1–§4.2) of a **SINGLE** destination named `rnstransport.discovery.interface` (`RNS/Discovery.py:93-94` → `self.discovery_destination = RNS.Destination(identity, RNS.Destination.IN, RNS.Destination.SINGLE,`). Its `name_hash` is `55aa39e85c3e045e9cb1` (§1.2). The interface description travels in `app_data`. This mechanism predates RNS 1.6. What changed at 1.6 is noted inline. Verified by `tools/verify_interface_discovery.py`, which drives upstream's real producer and consumer.
+An instance can advertise its own interfaces so that other nodes can find them and, optionally, connect to them automatically. The advertisement is an ordinary announce (§4.1–§4.2) of a **SINGLE** destination named `rnstransport.discovery.interface` (`RNS/Discovery.py:94-95` → `self.discovery_destination = RNS.Destination(identity, RNS.Destination.IN, RNS.Destination.SINGLE,`). Its `name_hash` is `55aa39e85c3e045e9cb1` (§1.2). The interface description travels in `app_data`. This mechanism predates RNS 1.6. What changed at 1.6 is noted inline. Verified by `tools/verify_interface_discovery.py`, which drives upstream's real producer and consumer.
 
-**Which identity announces.** The destination is created under the instance's **network identity** when one is configured, otherwise under the transport identity (`RNS/Discovery.py:90-91` → `if self.owner.has_network_identity(): identity = self.owner.network_identity`). Several transport nodes run by one operator can therefore share a network identity, and all their advertisements come from one `network_id`. Configuring `discoverable = yes` on a non-transport instance forces a static transport identity (`RNS/Reticulum.py:1198` → `enabling static transport identity`), because the advertisement names it (`TRANSPORT_ID` below).
+**Which identity announces.** The destination is created under the instance's **network identity** when one is configured, otherwise under the transport identity (`RNS/Discovery.py:91-92` → `if self.owner.has_network_identity(): identity = self.owner.network_identity`). Several transport nodes run by one operator can therefore share a network identity, and all their advertisements come from one `network_id`. The advertisement names the transport identity (`TRANSPORT_ID` below), so it must be stable. Since RNS 1.6.2, `discoverable = yes` on a non-transport instance **is ignored, with a warning**, unless `[reticulum] static_transport_identity = yes` is also set (`RNS/Reticulum.py:1195-1203` → `discoverable = False`). Through 1.6.1 the same setting silently turned on a static transport identity instead.
 
-**Cadence.** A background job wakes every 60 s and announces **at most one** due interface per wake-up, the one that has waited longest (`RNS/Discovery.py:108-119` → `due_interfaces = [i for i in self.owner.interfaces if i.supports_discovery`). Each interface is due every `announce_interval` minutes from its config section, default **6 hours**, minimum 5 minutes (`RNS/Reticulum.py:1203-1205` → `if discovery_announce_interval < 5*60: discovery_announce_interval = 5*60`).
+**Cadence.** A background job wakes every 60 s and announces **at most one** due interface per wake-up, the one that has waited longest (`RNS/Discovery.py:109-120` → `due_interfaces = [i for i in self.owner.interfaces if i.supports_discovery`). Each interface is due every `announce_interval` minutes from its config section, default **6 hours**, minimum 5 minutes (`RNS/Reticulum.py:1209-1211` → `if discovery_announce_interval < 5*60: discovery_announce_interval = 5*60`).
 
 #### 4.8.1 `app_data` layout
 
@@ -882,22 +886,22 @@ app_data = flags(1) || msgpack(info) || stamp(32)                          # fla
 app_data = flags(1) || network_identity.encrypt(msgpack(info) || stamp(32))  # flags = 0x02
 ```
 
-(`RNS/Discovery.py:246-256` → `return bytes([flags])+payload`.)
+(`RNS/Discovery.py:247-257` → `return bytes([flags])+payload`.)
 
 | `flags` bit | Name | Meaning |
 |---|---|---|
-| `0x01` | `FLAG_SIGNED` | Defined (`RNS/Discovery.py:259` → `FLAG_SIGNED       = 0b00000001`) but never set or checked. The announce signature (§4.2) already covers `app_data`. |
-| `0x02` | `FLAG_ENCRYPTED` | The rest is encrypted to the network identity with the ordinary §3 single-destination token (`RNS/Discovery.py:252` → `else: payload = self.owner.network_identity.encrypt(packed+stamp)`). Only holders of that identity's private key can read it. The announce itself stays public. |
+| `0x01` | `FLAG_SIGNED` | Defined (`RNS/Discovery.py:260` → `FLAG_SIGNED       = 0b00000001`) but never set or checked. The announce signature (§4.2) already covers `app_data`. |
+| `0x02` | `FLAG_ENCRYPTED` | The rest is encrypted to the network identity with the ordinary §3 single-destination token (`RNS/Discovery.py:253` → `else: payload = self.owner.network_identity.encrypt(packed+stamp)`). Only holders of that identity's private key can read it. The announce itself stays public. |
 
 On RNS ≥ 1.6 the announce also carries the §4.7 stamp trailer **after** this `app_data`, like every other announce. The discovery handler takes its own stamp from the **last 32 bytes** it is given. So the §4.7 trailer must have been stripped before then, which upstream does only when the announce stamp validates. If the receiving interface's `destination_cost` is above what the sender stamped, the trailer stays attached, and the discovery announce is silently rejected as an invalid stamp. `tools/verify_interface_discovery.py` asserts this.
 
 #### 4.8.2 The `info` map
 
-A msgpack map keyed by **small integers**, not strings (`RNS/Discovery.py:50-71` → `NAME            = 0xFF`). The producer always emits the first block of keys (`RNS/Discovery.py:166-176` → `info  = {INTERFACE_TYPE: interface_type,`). The rest depend on the interface type.
+A msgpack map keyed by **small integers**, not strings (`RNS/Discovery.py:50-71` → `NAME            = 0xFF`). The producer always emits the first block of keys (`RNS/Discovery.py:167-177` → `info  = {INTERFACE_TYPE: interface_type,`). The rest depend on the interface type.
 
 | Key | Name | Type | Notes |
 |---|---|---|---|
-| `0x00` | `INTERFACE_TYPE` | str | One of `BackboneInterface`, `TCPServerInterface`, `TCPClientInterface`, `RNodeInterface`, `WeaveInterface`, `I2PInterface`, `KISSInterface` (`RNS/Discovery.py:80-81` → `DISCOVERABLE_INTERFACE_TYPES = [`). A KISS-framed `TCPClientInterface` is advertised as `KISSInterface`. A plain one is refused (`RNS/Discovery.py:180` → `if interface_type == "TCPClientInterface" and not interface.kiss_framing:`). |
+| `0x00` | `INTERFACE_TYPE` | str | One of `BackboneInterface`, `TCPServerInterface`, `TCPClientInterface`, `RNodeInterface`, `WeaveInterface`, `I2PInterface`, `KISSInterface` (`RNS/Discovery.py:81-82` → `DISCOVERABLE_INTERFACE_TYPES = [`). A KISS-framed `TCPClientInterface` is advertised as `KISSInterface`. A plain one is refused (`RNS/Discovery.py:181` → `if interface_type == "TCPClientInterface" and not interface.kiss_framing:`). |
 | `0x01` | `TRANSPORT` | bool | Whether the advertising instance has transport enabled |
 | `0xFE` | `TRANSPORT_ID` | bin(16) | The instance's transport identity hash |
 | `0xFD` | `TRANSPORT_IMPL` | str | `"RNS"` from upstream (`IMPLEMENTATION_NAME`) |
@@ -905,8 +909,8 @@ A msgpack map keyed by **small integers**, not strings (`RNS/Discovery.py:50-71`
 | `0xFB` | `DST_COST` | float | The interface's required announce-stamp cost (§4.7), quantized to 1/256. **RNS ≥ 1.6.** |
 | `0xFA` | `PR_COST` | float | The interface's required path-request stamp cost (§7.1), quantized. **RNS ≥ 1.6.** |
 | `0xFF` | `NAME` | str or nil | Operator-chosen name |
-| `0x03` / `0x04` / `0x05` | `LATITUDE` / `LONGITUDE` / `HEIGHT` | **float** or nil | Must be msgpack *float*. The receiver rejects an integer here (`RNS/Discovery.py:359-361` → `if type(unpacked[LATITUDE])  not in [type(None), float]`), so `52` must be sent as `52.0`. |
-| `0xF0` | `OP_ADDR` | bin(16) | Optional operator LXMF address (`RNS/Discovery.py:178` → `if interface.discovery_lxmf_address: info[OP_ADDR] = interface.discovery_lxmf_address`) |
+| `0x03` / `0x04` / `0x05` | `LATITUDE` / `LONGITUDE` / `HEIGHT` | **float** or nil | Must be msgpack *float*. The receiver rejects an integer here (`RNS/Discovery.py:360-362` → `if type(unpacked[LATITUDE])  not in [type(None), float]`), so `52` must be sent as `52.0`. |
+| `0xF0` | `OP_ADDR` | bin(16) | Optional operator LXMF address (`RNS/Discovery.py:179` → `if interface.discovery_lxmf_address: info[OP_ADDR] = interface.discovery_lxmf_address`) |
 | `0x02` | `REACHABLE_ON` | str | `BackboneInterface` / `TCPServerInterface`: an IP address or hostname, checked on both sides. `I2PInterface`: the `.b32` address without the `.b32.i2p` suffix. |
 | `0x06` | `PORT` | int | `BackboneInterface` / `TCPServerInterface` only |
 | `0x09` / `0x0A` | `FREQUENCY` / `BANDWIDTH` | int | `RNodeInterface`, `WeaveInterface`, `KISSInterface` |
@@ -916,27 +920,27 @@ A msgpack map keyed by **small integers**, not strings (`RNS/Discovery.py:50-71`
 
 #### 4.8.3 Discovery stamp
 
-Distinct from the §4.7 announce stamp. The stamp is 32 bytes (`STAMP_SIZE`) over `infohash = SHA-256(packed)`, where `packed` is the msgpack bytes before encryption. The workblock is expanded with **20** HKDF rounds (§5.7.2) (`RNS/Discovery.py:78` → `WORKBLOCK_EXPAND_ROUNDS = 20`). The default cost is **16** both to emit and to accept (`RNS/Discovery.py:77` → `DEFAULT_STAMP_VALUE = 16`). Per interface, `discovery_stamp_value` raises the emitted cost, and `[reticulum] required_discovery_value` raises the accepted one. Since RNS 1.6 the stamp code is `RNS.Stamps`. Through RNS 1.5.7 it came from LXMF, so an RNS without LXMF installed could not do discovery at all. Since RNS 1.6 the receiver also accepts a stamp over the **non-expanded** workblock, checked first and marked transitory (`RNS/Discovery.py:327-329` → `workblock_ne  = self.stamper.stamp_workblock(infohash, expand_rounds=0)`), like LXMF's (§5.7.2 callout). Senders should keep emitting the 20-round form, which every version accepts.
+Distinct from the §4.7 announce stamp. The stamp is 32 bytes (`STAMP_SIZE`) over `infohash = SHA-256(packed)`, where `packed` is the msgpack bytes before encryption. Since RNS 1.6.2 the workblock is **not expanded**: it is `infohash` itself (`RNS/Discovery.py:78` → `WORKBLOCK_EXPAND_ROUNDS = 0`). Through 1.6.1 it was expanded with **20** HKDF rounds (§5.7.2), now kept as `WORKBLOCK_EXPAND_ROUNDS_LEGACY = 20` for validation only. The default cost is **16** both to emit and to accept (`RNS/Discovery.py:77` → `DEFAULT_STAMP_VALUE = 16`). Per interface, `discovery_stamp_value` raises the emitted cost, and `[reticulum] required_discovery_value` raises the accepted one. Since RNS 1.6 the stamp code is `RNS.Stamps`. Through RNS 1.5.7 it came from LXMF, so an RNS without LXMF installed could not do discovery at all. The receiver checks the non-expanded form first and falls back to the 20-round one (`RNS/Discovery.py:329-336` → `expand_rounds=InterfaceAnnouncer.WORKBLOCK_EXPAND_ROUNDS_LEGACY`), so it accepts both, like LXMF (§5.7.2 callout). Acceptance of the non-expanded form arrived in RNS 1.6. RNS 1.5.7 and older accept only the 20-round form, so they reject what 1.6.2 emits. The fallback is commented "Transitory mechanism", so expect the 20-round form to stop being accepted at some point. Senders should emit the non-expanded form.
 
 #### 4.8.4 Receive-side checks
 
-`InterfaceAnnounceHandler.received_announce` (`RNS/Discovery.py:281-474` → `def received_announce(self, destination_hash, announced_identity, app_data):`) drops the advertisement, silently, unless all of these hold, in this order:
+`InterfaceAnnounceHandler.received_announce` (`RNS/Discovery.py:282-475` → `def received_announce(self, destination_hash, announced_identity, app_data):`) drops the advertisement, silently, unless all of these hold, in this order:
 
-1. If `interface_discovery_sources` is configured, the announcing identity is in it (`RNS/Discovery.py:283-286` → `discovery_sources = RNS.Reticulum.interface_discovery_sources()`). This is the trust boundary: by default, discovery is accepted from **anyone**.
-2. `app_data` is longer than 33 bytes (`RNS/Discovery.py:288` → `if app_data and len(app_data) > self.stamper.STAMP_SIZE+1:`).
-3. A path to the discovery destination is known, within `PATHFINDER_M − 1` hops (`RNS/Discovery.py:296` → `if hops > RNS.Transport.PATHFINDER_M-1:`). `hops_to` returns `PATHFINDER_M` for an unknown destination. **RNS ≥ 1.6.**
-4. If `FLAG_ENCRYPTED` is set, the receiver holds the network identity and decryption succeeds (`RNS/Discovery.py:313-316` → `app_data = RNS.Transport.network_identity.decrypt(app_data)`).
-5. No other discovery stamp is being validated at that moment. A second one arriving meanwhile is **dropped, not queued** (`RNS/Discovery.py:318-320` → `if self.validation_lock.locked():`). Results are cached on `SHA-256(app_data)`, 2048 entries each for valid and invalid.
+1. If `interface_discovery_sources` is configured, the announcing identity is in it (`RNS/Discovery.py:284-287` → `discovery_sources = RNS.Reticulum.interface_discovery_sources()`). This is the trust boundary: by default, discovery is accepted from **anyone**.
+2. `app_data` is longer than 33 bytes (`RNS/Discovery.py:289` → `if app_data and len(app_data) > self.stamper.STAMP_SIZE+1:`).
+3. A path to the discovery destination is known, within `PATHFINDER_M − 1` hops (`RNS/Discovery.py:297` → `if hops > RNS.Transport.PATHFINDER_M-1:`). `hops_to` returns `PATHFINDER_M` for an unknown destination. **RNS ≥ 1.6.**
+4. If `FLAG_ENCRYPTED` is set, the receiver holds the network identity and decryption succeeds (`RNS/Discovery.py:314-317` → `app_data = RNS.Transport.network_identity.decrypt(app_data)`).
+5. No other discovery stamp is being validated at that moment. A second one arriving meanwhile is **dropped, not queued** (`RNS/Discovery.py:319-321` → `if self.validation_lock.locked():`). Results are cached on `SHA-256(app_data)`, 2048 entries each for valid and invalid.
 6. The stamp meets the required value (§4.8.3).
-7. The map has `INTERFACE_TYPE`, `NAME`, `TRANSPORT`, `TRANSPORT_ID` and the three location keys, with the types in §4.8.2. `TRANSPORT_ID` is exactly 16 bytes, the type is in the discoverable list, and `REACHABLE_ON` (if present) is a valid address or hostname (`RNS/Discovery.py:358-368` → `if type(unpacked[TRANSPORT]) != bool:`). A missing required key raises, and the advertisement is dropped. Type-specific keys (`PORT`, `FREQUENCY`, …) are read without a presence check, so they are required for their type.
+7. The map has `INTERFACE_TYPE`, `NAME`, `TRANSPORT`, `TRANSPORT_ID` and the three location keys, with the types in §4.8.2. `TRANSPORT_ID` is exactly 16 bytes, the type is in the discoverable list, and `REACHABLE_ON` (if present) is a valid address or hostname (`RNS/Discovery.py:359-369` → `if type(unpacked[TRANSPORT]) != bool:`). A missing required key raises, and the advertisement is dropped. Type-specific keys (`PORT`, `FREQUENCY`, …) are read without a presence check, so they are required for their type.
 
-The accepted record is identified by `discovery_hash = SHA-256(hex(transport_id) || name)` (`RNS/Discovery.py:467-468` → `discovery_hash_material = info["transport_id"]+info["name"]`), with `transport_id` as lowercase hex text. A node that changes its name therefore appears as a new interface. The record's `network_id` is the announcing identity. Stored records become *unknown* after 1 day and *stale* after 3, and are removed after 7 (`RNS/Discovery.py:481-483` → `THRESHOLD_UNKNOWN  = 24*60*60`). They are removed early if either `network_id` or `transport_id` is blackholed.
+The accepted record is identified by `discovery_hash = SHA-256(hex(transport_id) || name)` (`RNS/Discovery.py:468-469` → `discovery_hash_material = info["transport_id"]+info["name"]`), with `transport_id` as lowercase hex text. A node that changes its name therefore appears as a new interface. The record's `network_id` is the announcing identity. Stored records become *unknown* after 1 day and *stale* after 3, and are removed after 7 (`RNS/Discovery.py:482-484` → `THRESHOLD_UNKNOWN  = 24*60*60`). They are removed early if either `network_id` or `transport_id` is blackholed.
 
-Because the advertisement is an announce, it also passes the generic §4.5 checks first. A node that restricts announces by destination type (§4.4) still receives discovery announces, because enabling discovery registers the type as wanted (`RNS/Discovery.py:523` → `wants_destination_type("rnstransport.discovery.interface")`).
+Because the advertisement is an announce, it also passes the generic §4.5 checks first. A node that restricts announces by destination type (§4.4) still receives discovery announces, because enabling discovery registers the type as wanted (`RNS/Discovery.py:524` → `wants_destination_type("rnstransport.discovery.interface")`).
 
 #### 4.8.5 Auto-connect eligibility
 
-With auto-connect enabled, upstream connects automatically only to a discovered **`BackboneInterface`** (`RNS/Discovery.py:492` → `AUTOCONNECT_TYPES  = ["BackboneInterface"]`), and only if the advertisement has `TRANSPORT = True` and `TRANSPORT_IMPL = "RNS"` with `TRANSPORT_VERS ≥ 1.5.7` (`RNS/Discovery.py:792-801` → `def autoconnect_qualified(self, info):`, `:496` → `AUTOCONNECT_MIN_V  = "1.5.7"`). This is upstream *client policy*, not a wire rule, but it matters to other implementations. A conforming non-RNS transport node that advertises its own `TRANSPORT_IMPL` is discovered and listed, but **not auto-connected**, unless the receiving operator sets `autoconnect_unverified_implementations`. An implementation must not claim `"RNS"` in `TRANSPORT_IMPL` to get past this. The field identifies the software.
+With auto-connect enabled, upstream connects automatically only to a discovered **`BackboneInterface`** (`RNS/Discovery.py:493` → `AUTOCONNECT_TYPES  = ["BackboneInterface"]`), and only if the advertisement has `TRANSPORT = True` and `TRANSPORT_IMPL = "RNS"` with `TRANSPORT_VERS ≥ 1.6.1` (`RNS/Discovery.py:793-802` → `def autoconnect_qualified(self, info):`, `:497` → `AUTOCONNECT_MIN_V  = "1.6.1"`). Through RNS 1.6.1 the minimum was 1.5.7. Since 1.6.2, a node advertising 1.6.0 or older is discovered but not auto-connected. This is upstream *client policy*, not a wire rule, but it matters to other implementations. A conforming non-RNS transport node that advertises its own `TRANSPORT_IMPL` is discovered and listed, but **not auto-connected**, unless the receiving operator sets `autoconnect_unverified_implementations`. An implementation must not claim `"RNS"` in `TRANSPORT_IMPL` to get past this. The field identifies the software.
 
 ## 5. LXMF wire format
 
@@ -1082,17 +1086,17 @@ The **integer row is the one that bites in practice.** A decoder that selects an
 
 #### 5.7.1 Stamp wire format
 
-`LXMessage.STAMP_SIZE = HASHLENGTH//8 = 32 bytes` (`LXMF/LXStamper.py:19` → `STAMP_SIZE = RNS.Identity.HASHLENGTH//8`). The stamp is appended to the payload msgpack array as the 5th element only if the receiver requires one or the sender has an outbound ticket. Wire form is just 32 raw bytes inside a `bin8/bin16` msgpack envelope — **for a proof-of-work stamp**. A *ticket* stamp (§5.7.3) is **16** bytes, so element [4] is not fixed-width and a `len(stamp) == STAMP_SIZE` guard on the parse side rejects every legitimate ticket stamp.
+`LXMessage.STAMP_SIZE = HASHLENGTH//8 = 32 bytes` (`LXMF/LXStamper.py:22` → `STAMP_SIZE = RNS.Identity.HASHLENGTH//8`). The stamp is appended to the payload msgpack array as the 5th element only if the receiver requires one or the sender has an outbound ticket. Wire form is just 32 raw bytes inside a `bin8/bin16` msgpack envelope — **for a proof-of-work stamp**. A *ticket* stamp (§5.7.3) is **16** bytes, so element [4] is not fixed-width and a `len(stamp) == STAMP_SIZE` guard on the parse side rejects every legitimate ticket stamp.
 
 When stripping the stamp during signature verification (§5.6), the receiver removes element [4] from the unpacked array and re-encodes the first 4 elements as `packed_payload` for hash computation. This is what lets a sender add or remove a stamp without invalidating the Ed25519 signature.
 
 #### 5.7.2 Stamp generation (proof-of-work)
 
-Since LXMF 1.3 the proof-of-work primitives live in RNS, not LXMF. RNS 1.6 uses the same code for its own destination and link-request stamps. `LXMF/LXStamper.py` re-exports them (`LXMF/LXStamper.py:10-13` → `from RNS.Stamps import stamp_workblock`) and keeps only the LXMF parameters plus a `generate_stamp` wrapper that forces `size=STAMP_SIZE` (`:23-24` → `def generate_stamp(message_id, stamp_cost, expand_rounds=WORKBLOCK_EXPAND_ROUNDS, no_expand=False):`). The algorithm:
+Since LXMF 1.3 the proof-of-work primitives live in RNS, not LXMF. RNS 1.6 uses the same code for its own destination and link-request stamps. `LXMF/LXStamper.py` re-exports them (`LXMF/LXStamper.py:10-13` → `from RNS.Stamps import stamp_workblock`) and keeps only the LXMF parameters plus a `generate_stamp` wrapper that forces `size=STAMP_SIZE` (`:26-27` → `def generate_stamp(message_id, stamp_cost, expand_rounds=WORKBLOCK_EXPAND_ROUNDS, no_expand=False):`). The algorithm:
 
-1. **Workblock construction** — expensive HKDF-driven memory inflation (`RNS/Stamps.py:91` → `def stamp_workblock(material, expand_rounds=WORKBLOCK_EXPAND_ROUNDS, no_expand=False):`):
+1. **Workblock construction** — optional HKDF-driven memory inflation (`RNS/Stamps.py:91` → `def stamp_workblock(material, expand_rounds=WORKBLOCK_EXPAND_ROUNDS, no_expand=False):`). **Since RNS 1.6.2 / LXMF 1.3.2 the default is no expansion**: the workblock is `material` itself (`RNS/Stamps.py:46` → `WORKBLOCK_EXPAND_ROUNDS     = 0`). The expanded form below is still accepted (see the callout):
    ```python
-   def _stamp_workblock(material, expand_rounds=3000, no_expand=False):
+   def _stamp_workblock(material, expand_rounds=0, no_expand=False):   # 3000 through LXMF 1.3.1
        if no_expand or not expand_rounds: return material   # see "non-expanded" below
        workblock = bytearray()
        for n in range(expand_rounds):
@@ -1103,7 +1107,7 @@ Since LXMF 1.3 the proof-of-work primitives live in RNS, not LXMF. RNS 1.6 uses 
                context=None)
        return bytes(workblock)                              # 768,000 bytes at 3000 rounds
    ```
-   `material` is the 32-byte `message_id` (= `SHA256(dest_hash || src_hash || msgpack_payload)`). 3000 rounds of 256-byte HKDF produce a 768,000-byte workblock. It is meant to be cache-unfriendly enough to limit GPU/ASIC speedup. This expansion is byte-identical to LXMF ≤ 1.2.
+   `material` is the 32-byte `message_id` (= `SHA256(dest_hash || src_hash || msgpack_payload)`). The legacy 3000 rounds of 256-byte HKDF produce a 768,000-byte workblock, meant to be cache-unfriendly enough to limit GPU/ASIC speedup. That expansion is byte-identical to LXMF ≤ 1.2.
 
 2. **Stamp search** — find a 32-byte value such that `SHA256(workblock || stamp)`, read as a big-endian integer, is at most the target (`RNS/Stamps.py:268-273` → `def stamp_valid(stamp, target_cost, workblock):`):
    ```python
@@ -1115,30 +1119,37 @@ Since LXMF 1.3 the proof-of-work primitives live in RNS, not LXMF. RNS 1.6 uses 
 
 3. **Stamp value** — for a received valid stamp, `stamp_value(workblock, stamp)` (`RNS/Stamps.py:181` → `def stamp_value(workblock, stamp):`) returns the work actually done. It can exceed the recipient's required cost, and the application can use the excess for prioritization. Since RNS 1.6 the value is a **float** floored to the 1/256 grid, not the integer leading-zero count. That integer survives as `stamp_value_legacy` (`:176` → `def stamp_value_legacy(workblock, stamp):`), and `floor(stamp_value)` equals it.
 
-The default expansion rounds are `WORKBLOCK_EXPAND_ROUNDS = 3000` for regular stamps, `WORKBLOCK_EXPAND_ROUNDS_PN = 1000` for propagation-node stamps (cheaper, because store-and-forward already throttles), and `WORKBLOCK_EXPAND_ROUNDS_PEERING = 25` for peering keys between propagation nodes (cheaper still) (`LXMF/LXStamper.py:16-18` → `WORKBLOCK_EXPAND_ROUNDS         = 3000`).
+Since LXMF 1.3.2 all three LXMF expansion settings are **0**: message stamps, propagation-node stamps and peering keys are generated over the bare material (`LXMF/LXStamper.py:16-21` → `WORKBLOCK_EXPAND_ROUNDS_LEGACY         = 3000`). The previous values remain as `*_LEGACY` constants, used only for validation: `WORKBLOCK_EXPAND_ROUNDS_LEGACY = 3000` for regular stamps, `_PN_LEGACY = 1000` for propagation-node stamps, and `_PEERING_LEGACY = 25` for peering keys. To keep the work roughly comparable, LXMF 1.3.2 raised the default propagation and peering costs (§5.8.5).
 
-> ⚠️ **LXMF 1.3 also accepts a stamp computed over the bare message ID.**
-> Before trying the expanded workblock, `LXMessage.validate_stamp` checks
-> the stamp against a *non-expanded* workblock, which is `material`
-> itself, the 32-byte `message_id` with no HKDF expansion
+> ⚠️ **Two workblock forms are in use: LXMF 1.3.2 emits the non-expanded one, and LXMF ≤ 1.2 accepts only the expanded one.**
+> Since LXMF 1.3, `LXMessage.validate_stamp` first checks the stamp
+> against a *non-expanded* workblock, which is `material` itself, the 32-byte
+> `message_id` with no HKDF expansion
 > (`LXMF/LXMessage.py:296` → `workblock_ne = LXStamper.stamp_workblock(self.message_id, no_expand=True)`).
+> Only then does it try the expanded one, now at the legacy 3000 rounds (`:303` →
+> `workblock = LXStamper.stamp_workblock(self.message_id, expand_rounds=LXStamper.WORKBLOCK_EXPAND_ROUNDS_LEGACY)`).
 > Propagation stamps (`LXMF/LXStamper.py::validate_pn_stamp` →
 > `workblock_ne = stamp_workblock(transient_id, no_expand=True)`) and
 > peering keys (`LXMF/LXStamper.py::validate_peering_key` →
 > `workblock_ne = stamp_workblock(peering_id, no_expand=True)`) get the
-> same check. Upstream labels it a "Transitory mechanism". LXMF 1.3.1
-> still only **generates** expanded stamps (`LXMF/LXMessage.py:335` →
-> `generated_stamp, value = LXStamper.generate_stamp(self.message_id, self.stamp_cost)`),
-> and LXMF ≤ 1.2 only accepts them, so a sender MUST keep emitting the
-> expanded form. A receiver that wants to match upstream acceptance should
-> try both, non-expanded first. Two consequences:
-> - A random 16- or 32-byte value now has two chances to clear a low cost.
+> same two checks. Upstream labels the non-expanded check a "Transitory mechanism".
+> The generator side changed in LXMF 1.3.2: `generate_stamp` defaults to the
+> non-expanded form (`LXMF/LXMessage.py:335` →
+> `generated_stamp, value = LXStamper.generate_stamp(self.message_id, self.stamp_cost)`).
+> LXMF 1.3.1 generated the expanded form. LXMF ≤ 1.2 validates only the expanded form.
+> So a stamp from LXMF 1.3.2 is valid for LXMF ≥ 1.3 recipients, but an
+> LXMF ≤ 1.2 recipient reads it as invalid. That recipient then drops the message if it
+> enforces stamps, and otherwise only flags it (§5.7.4).
+> - **Sender:** emit the non-expanded form to match upstream. Emit the expanded form
+>   only if LXMF ≤ 1.2 recipients matter more than current upstream behaviour.
+>   LXMF 1.3.x accepts both.
+> - **Receiver:** try both, non-expanded first, as upstream does.
+> - A random 16- or 32-byte value has two chances to clear a low cost.
 >   Tests that pin a "wrong" stamp must make it miss both workblocks.
-> - Stamps computed over the bare message ID are cheaper by the whole
->   expansion step. At equal cost, a non-expanded stamp does not show that
->   the sender paid the memory cost.
+> - At equal cost a non-expanded stamp is cheaper by the whole expansion step,
+>   and does not show that the sender paid the memory cost.
 >
-> Verified by `tools/verify_lxmf_stamp_costs.py`.
+> Verified by `tools/verify_lxmf_stamp_costs.py` and `tools/verify_stamps.py`.
 
 #### 5.7.3 Tickets — pre-shared shortcut around proof-of-work
 
@@ -1245,7 +1256,7 @@ See §4.3 for where the field sits in the announce `app_data` array.
 When a receiver gets a message:
 
 - If `delivery_destination.stamp_cost == None`: no stamp required; messages without one are accepted.
-- If `delivery_destination.stamp_cost != None` AND the inbound message has no valid stamp AND `_enforce_stamps == True`: the message is **dropped** (`LXMRouter.py:2202-2203` → `if not message.stamp_valid:`).
+- If `delivery_destination.stamp_cost != None` AND the inbound message has no valid stamp AND `_enforce_stamps == True`: the message is **dropped** (`LXMRouter.py:2204-2205` → `if not message.stamp_valid:`).
 - If `_enforce_stamps == False` (default): the message is accepted regardless, and the application is told via `message.stamp_valid` whether the stamp checked out.
 
 A clean-room implementation that doesn't implement stamps at all will:
@@ -1263,14 +1274,14 @@ For interop coverage today, "implement PoW for outbound; tolerate-but-don't-vali
 | `RNS/Stamps.py:181` → `def stamp_value(workblock, stamp):`, `:268` → `def stamp_valid(stamp, target_cost, workblock):` | fractional `stamp_value`, fixed-point `stamp_valid` |
 | `RNS/Stamps.py:915-951` → `def cost_to_fp(cost):` | cost ↔ fixed-point ↔ target conversion, `quantize_cost` |
 | `LXMF/LXStamper.py:10-13` → `from RNS.Stamps import stamp_workblock` | LXMF re-exports of the RNS primitives |
-| `LXMF/LXStamper.py:16-18` → `WORKBLOCK_EXPAND_ROUNDS         = 3000` | expansion rounds: message / propagation / peering |
-| `LXMF/LXStamper.py:19` → `STAMP_SIZE = RNS.Identity.HASHLENGTH//8` | `STAMP_SIZE = 32` (PoW stamp length) |
+| `LXMF/LXStamper.py:16-21` → `WORKBLOCK_EXPAND_ROUNDS_LEGACY         = 3000` | expansion rounds: message / propagation / peering (0 to emit since LXMF 1.3.2; `*_LEGACY` 3000 / 1000 / 25 still accepted) |
+| `LXMF/LXStamper.py:22` → `STAMP_SIZE = RNS.Identity.HASHLENGTH//8` | `STAMP_SIZE = 32` (PoW stamp length) |
 | `LXMF/LXMessage.py:42` → `TICKET_LENGTH = RNS.Identity.TRUNCATED_HASHLENGTH//8` | `TICKET_LENGTH = 16` |
 | `LXMF/LXMessage.py:53` → `COST_TICKET = 0x100` | `COST_TICKET = 0x100` (256) — sentinel `stamp_value` for ticket-validated stamps |
 | `LXMF/LXMessage.py:280-309` → `def validate_stamp(self,` | `validate_stamp` (ticket-then-PoW dispatch); `:284` → `if self.stamp == RNS.Identity.truncated_hash(ticket+self.message_id):` is the 16-byte ticket comparison |
 | `LXMF/LXMessage.py:311-343` → `def get_stamp(self,` | `get_stamp` (ticket-or-PoW emission); `:315` → `truncated_hash(self.outbound_ticket+self.message_id)` derives the 16-byte ticket stamp |
 | `RNS/Identity.py:495-502` → `def truncated_hash(data):` | `truncated_hash` — `full_hash(x)[:TRUNCATED_HASHLENGTH//8]` = 16 bytes |
-| `LXMF/LXMRouter.py:2167-2262` → `def lxmf_delivery(self,` | inbound dispatch (whole function) — ticket cache + stamp validation + drop logic + store-backed dedup |
+| `LXMF/LXMRouter.py:2169-2264` → `def lxmf_delivery(self,` | inbound dispatch (whole function) — ticket cache + stamp validation + drop logic + store-backed dedup |
 | `LXMF/LXMF.py:19` → `FIELD_TICKET = 0x0C` | `FIELD_TICKET = 0x0C` constant |
 
 ### 5.8 Propagation node protocol (offline message store-and-forward)
@@ -1308,9 +1319,9 @@ A propagation node registers request handlers across **two** destinations, not o
 
 The two public paths (`/offer`, `/get`) are the interop surface and are the only ones an ordinary client or peer uses. The three `/pn/…` control paths are registered on a **separate** destination — `RNS.Destination(identity, IN, SINGLE, "lxmf", "propagation", "control")`, name_hash `4576672b3f55049c2e46` — whose `allowed_list` is `[self.identity.hash]`, i.e. the node's own operator identity and nobody else. A client MUST NOT expect to reach them on the `lxmf.propagation` destination hash, and an implementation that omits them entirely is still spec-compliant for interop; they exist so an operator can drive their own node remotely.
 
-All five are reached over an active Reticulum Link via the §11 REQUEST/RESPONSE protocol. The link must be `identify()`-d first in every case: `/offer` and `/get` use the identity to decide *whose* mail is being offered or fetched, and the control paths reject an unidentified link with `ERROR_NO_IDENTITY` before any allow-list check (`LXMRouter.py:940-941` → `def peer_sync_request(self,`, `:952-953` → `def peer_unpeer_request(self,`).
+All five are reached over an active Reticulum Link via the §11 REQUEST/RESPONSE protocol. The link must be `identify()`-d first in every case: `/offer` and `/get` use the identity to decide *whose* mail is being offered or fetched, and the control paths reject an unidentified link with `ERROR_NO_IDENTITY` before any allow-list check (`LXMRouter.py:942-943` → `def peer_sync_request(self,`, `:954-955` → `def peer_unpeer_request(self,`).
 
-Both control-path handlers that take an argument (`/pn/peer/sync`, `/pn/peer/unpeer`) expect `data` to be a bare 16-byte peer destination hash — not a msgpack wrapper — and return `ERROR_INVALID_DATA` for any other type or length, `ERROR_NOT_FOUND` if that hash isn't a current peer, and `True` on success (`LXMRouter.py:940-963` → `def peer_sync_request(self,`).
+Both control-path handlers that take an argument (`/pn/peer/sync`, `/pn/peer/unpeer`) expect `data` to be a bare 16-byte peer destination hash — not a msgpack wrapper — and return `ERROR_INVALID_DATA` for any other type or length, `ERROR_NOT_FOUND` if that hash isn't a current peer, and `True` on success (`LXMRouter.py:942-965` → `def peer_sync_request(self,`).
 
 #### 5.8.2 Peer-to-peer sync via `/offer`
 
@@ -1330,7 +1341,7 @@ The receiving node validates the peering_key, then for each `transient_id`:
 - If it already has the message in `propagation_entries`: skip.
 - Otherwise: add to `wanted_ids`.
 
-Then returns one of three response shapes (`LXMRouter.py:2655-2663` → `if len(wanted_ids) == 0:`):
+Then returns one of three response shapes (`LXMRouter.py:2657-2665` → `if len(wanted_ids) == 0:`):
 
 | Response | Meaning |
 |---|---|
@@ -1363,9 +1374,9 @@ Error responses (`LXMPeer.py:24-31` → `ERROR_NO_IDENTITY =`):
 > ⚠️ There is a gap at `0xf2` — upstream defines no constant for it. Values are **not** contiguous;
 > implementations MUST use the literal values above rather than deriving them from an enumeration order.
 
-**Throttling.** A receiving node returns `ERROR_THROTTLED` in three cases (`LXMF/LXMRouter.py::offer_request` → `return LXMPeer.ERROR_THROTTLED`): it is already validating another peer's stamp batch, it is already receiving `max_inbound_syncs` sync resources, or the offering peer is still inside a throttle window. That window opens when a sync resource from the peer contained any message whose propagation stamp failed validation. The node tears the link down and refuses the peer's offers for `pn_stamp_throttle` seconds (`LXMF/LXMRouter.py:2792` → `throttle_time = self.pn_stamp_throttle`). That defaults to `PN_STAMP_THROTTLE = 300` (`:76` → `PN_STAMP_THROTTLE     = 300`; 180 through LXMF 1.2), and since LXMF 1.3 it is configurable in `lxmd` as `propagation_stamp_throttle`, in minutes, with 300 s as the floor. The offering side always backs off by its own `PN_STAMP_THROTTLE`, whatever the remote's window (`LXMF/LXMPeer.py:426-427` → `throttle_time = self.router.PN_STAMP_THROTTLE`).
+**Throttling.** A receiving node returns `ERROR_THROTTLED` in three cases (`LXMF/LXMRouter.py::offer_request` → `return LXMPeer.ERROR_THROTTLED`): it is already validating another peer's stamp batch, it is already receiving `max_inbound_syncs` sync resources, or the offering peer is still inside a throttle window. That window opens when a sync resource from the peer contained any message whose propagation stamp failed validation. The node tears the link down and refuses the peer's offers for `pn_stamp_throttle` seconds (`LXMF/LXMRouter.py:2794` → `throttle_time = self.pn_stamp_throttle`). That defaults to `PN_STAMP_THROTTLE = 300` (`:76` → `PN_STAMP_THROTTLE     = 300`; 180 through LXMF 1.2), and since LXMF 1.3 it is configurable in `lxmd` as `propagation_stamp_throttle`, in minutes, with 300 s as the floor. The offering side always backs off by its own `PN_STAMP_THROTTLE`, whatever the remote's window (`LXMF/LXMPeer.py:426-427` → `throttle_time = self.router.PN_STAMP_THROTTLE`).
 
-**Client submissions carry the Resource app flag.** Since LXMF 1.3 a client that submits a message to a propagation node (`PROPAGATED` method) sends the `[timestamp, [lxmf_data]]` upload Resource with `app_flag=True` (`LXMF/LXMessage.py:686` → `app_flag=True`), while a peer sync Resource from `LXMPeer` leaves it clear. The flag is a bit in the Resource advertisement flags; see §10 for its position. A node running with `from_static_only` checks it (`LXMF/LXMRouter.py:2544` → `if self.from_static_only and not resource.app_flag_set():`). A Resource with the flag set skips the static-peer check, so clients can still submit. One without it must come from an identified static peer. Through LXMF 1.2 that check applied to every Resource, so a `from_static_only` node refused all client submissions. A client that leaves the flag clear still works against nodes without `from_static_only`, but is refused by nodes that have it set.
+**Client submissions carry the Resource app flag.** Since LXMF 1.3 a client that submits a message to a propagation node (`PROPAGATED` method) sends the `[timestamp, [lxmf_data]]` upload Resource with `app_flag=True` (`LXMF/LXMessage.py:686` → `app_flag=True`), while a peer sync Resource from `LXMPeer` leaves it clear. The flag is a bit in the Resource advertisement flags; see §10 for its position. A node running with `from_static_only` checks it (`LXMF/LXMRouter.py:2546` → `if self.from_static_only and not resource.app_flag_set():`). A Resource with the flag set skips the static-peer check, so clients can still submit. One without it must come from an identified static peer. Through LXMF 1.2 that check applied to every Resource, so a `from_static_only` node refused all client submissions. A client that leaves the flag clear still works against nodes without `from_static_only`, but is refused by nodes that have it set.
 
 #### 5.8.3 Client retrieval via `/get`
 
@@ -1384,15 +1395,15 @@ Where:
 
 Common usage: client first sends `/get` with `[None, None]` to get the list, picks which ones it wants based on size, then sends `/get` with `[wanted_subset, prior_subset_to_purge]` to fetch the new ones and acknowledge previously-fetched ones.
 
-The propagation node only returns messages whose `propagation_entries[tid][0] == requester's destination_hash` (`LXMRouter.py:1728-1730` → `if data[1] != None and len(data[1]) > 0:`, `:1753-1755` → `cumulative_size = 24`) — each message is keyed to its intended recipient and the propagation node is structurally unable to deliver it to the wrong address. The LXMF body is still encrypted to the recipient's public key as a defence-in-depth.
+The propagation node only returns messages whose `propagation_entries[tid][0] == requester's destination_hash` (`LXMRouter.py:1730-1732` → `if data[1] != None and len(data[1]) > 0:`, `:1755-1757` → `cumulative_size = 24`) — each message is keyed to its intended recipient and the propagation node is structurally unable to deliver it to the wrong address. The LXMF body is still encrypted to the recipient's public key as a defence-in-depth.
 
 > ⚠️ **The `/get` response is a flat list of bodies, not the upload envelope.**
 > `message_get_request` builds `response_messages = []`
-> (`LXMF/LXMRouter.py:1743` → `response_messages = []`), appends one body
-> per served message (`:1769` → `lxmf_data[:-LXStamper.STAMP_SIZE]`), and
-> returns that list directly (`:1775-1776` → `return response_messages`). The client
+> (`LXMF/LXMRouter.py:1745` → `response_messages = []`), appends one body
+> per served message (`:1771` → `lxmf_data[:-LXStamper.STAMP_SIZE]`), and
+> returns that list directly (`:1777-1778` → `return response_messages`). The client
 > iterates `request_receipt.response` as bodies with nothing to unwrap
-> (`:1844-1847` → `haves.append(RNS.Identity.full_hash(lxmf_data))`). The `msgpack.packb([time.time(), [lxmf_data, ...]])`
+> (`:1846-1849` → `haves.append(RNS.Identity.full_hash(lxmf_data))`). The `msgpack.packb([time.time(), [lxmf_data, ...]])`
 > envelope in §5.8.2 is the **upload** direction only — what a sender or a
 > peering node submits to a node.
 >
@@ -1402,8 +1413,8 @@ The propagation node only returns messages whose `propagation_entries[tid][0] ==
 > symptom is either "every message dropped" or "the first two messages are
 > mangled", not a decode error you can chase.
 >
-> The §11 RESPONSE framing (`[request_id, response]`, `RNS/Link.py:936` → `packed_response = umsgpack.packb([request_id,`,
-> `:996-999` → `packed_response = resource.data.read()`) is still there and is still stripped by the Link layer before
+> The §11 RESPONSE framing (`[request_id, response]`, `RNS/Link.py:961` → `packed_response = umsgpack.packb([request_id,`,
+> `:1021-1024` → `packed_response = resource.data.read()`) is still there and is still stripped by the Link layer before
 > the callback fires; `response` is the flat list. See §11.2.
 >
 > Verified by `tools/verify_propagation_get.py`.
@@ -1411,8 +1422,8 @@ The propagation node only returns messages whose `propagation_entries[tid][0] ==
 > **Retrieved bodies have had the propagation stamp stripped.**
 > The node stores `lxmf_data || stamp` — the §5.7 propagation stamp is
 > `STAMP_SIZE = 32` bytes and is appended at ingest
-> (`LXMRouter.py:2877` → `stamped_data = lxmf_data+stamp_data`) — but it serves
-> `lxmf_data[:-LXStamper.STAMP_SIZE]` (`:1769` → `response_messages.append(lxmf_data[:-LXStamper.STAMP_SIZE])`). A body delivered over
+> (`LXMRouter.py:2879` → `stamped_data = lxmf_data+stamp_data`) — but it serves
+> `lxmf_data[:-LXStamper.STAMP_SIZE]` (`:1771` → `response_messages.append(lxmf_data[:-LXStamper.STAMP_SIZE])`). A body delivered over
 > `/get` is therefore the **pre-stamp** propagated form,
 > `dest_hash(16) || ciphertext`, and decrypts exactly like an
 > opportunistic body (§5.5). Do not slice 32 bytes off it a second time:
@@ -1422,10 +1433,10 @@ The propagation node only returns messages whose `propagation_entries[tid][0] ==
 > This is also what makes the acknowledge-and-purge round of §5.8.3 close.
 > The node keys its store on
 > `transient_id = RNS.Identity.full_hash(lxmf_data)` computed **before**
-> the stamp is appended (`:2835` →
-> `transient_id = RNS.Identity.full_hash(lxmf_data)`, then `:2877` →
+> the stamp is appended (`:2837` →
+> `transient_id = RNS.Identity.full_hash(lxmf_data)`, then `:2879` →
 > `stamped_data = lxmf_data+stamp_data`), so the client's
-> `full_hash(body_as_received)` (`:1847` → `haves.append(RNS.Identity.full_hash(lxmf_data))`) reproduces exactly that id and
+> `full_hash(body_as_received)` (`:1849` → `haves.append(RNS.Identity.full_hash(lxmf_data))`) reproduces exactly that id and
 > can be handed straight back in the `have_ids` slot. It is not obvious
 > that hashing what you received yields the id the node filed it under —
 > it holds only because the two strips are the same 32 bytes.
@@ -1434,17 +1445,17 @@ The propagation node only returns messages whose `propagation_entries[tid][0] ==
 
 #### 5.8.4 Peering keys (PoW for peer-to-peer auth)
 
-Two propagation nodes that want to peer must each compute a peering key for the relationship (`LXStamper.py::validate_peering_key` and `stamp_workblock` with `WORKBLOCK_EXPAND_ROUNDS_PEERING = 25`):
+Two propagation nodes that want to peer must each compute a peering key for the relationship (`LXStamper.py::validate_peering_key`, and `LXMPeer` generating with `WORKBLOCK_EXPAND_ROUNDS_PEERING`, which is 0 since LXMF 1.3.2):
 
 ```python
 peering_id = self.identity.hash + remote_identity.hash    # 32 bytes (16 + 16)
-workblock  = stamp_workblock(peering_id, expand_rounds=25)
+workblock  = peering_id                                   # LXMF >= 1.3.2; through 1.3.1: stamp_workblock(peering_id, expand_rounds=25)
 peering_key = (find any 32B value such that
                SHA256(workblock || peering_key)
                has at least target_cost leading zero bits)
 ```
 
-`target_cost` is the receiving node's `peering_cost` (announced in element [7][2] of the propagation announce app_data since LXMF 1.3, and rounded up in [5][2]; see §5.8.5). It can be fractional (§5.7.2). Like message stamps, LXMF 1.3 also accepts a peering key valid against the non-expanded `peering_id` (§5.7.2 callout). With only 25 rounds of HKDF expansion (vs 3000 for regular message stamps in §5.7), the workblock is ~6 KiB and peering keys can be computed in milliseconds. Peering keys are amortized: computed once between two propagation nodes and reused for every subsequent `/offer` for the lifetime of the peering.
+`target_cost` is the receiving node's `peering_cost` (announced in element [7][2] of the propagation announce app_data since LXMF 1.3, and rounded up in [5][2]; see §5.8.5). It can be fractional (§5.7.2). Like message stamps, LXMF 1.3 accepts a peering key valid against either the non-expanded `peering_id` or the legacy 25-round expansion (§5.7.2 callout). LXMF 1.3.2 generates the non-expanded form. LXMF ≤ 1.2 validates only the 25-round one, so it rejects a 1.3.2 node's peering key. The default `peering_cost` rose from 18.0 to 23.2 in LXMF 1.3.2 (§5.8.5). Peering keys are amortized: computed once between two propagation nodes and reused for every subsequent `/offer` for the lifetime of the peering.
 
 #### 5.8.5 Propagation node announce app_data
 
@@ -1466,17 +1477,17 @@ announce_data = [
 return msgpack.packb(announce_data)
 ```
 
-The two cost lists mirror §4.3's [1]/[3] split. Element [7] carries the real, possibly fractional costs, and element [5] carries the same three rounded up, so LXMF ≤ 1.2 nodes, which only read [5], keep working (`LXMF/LXMRouter.py:391` → `ceil_costs    = [ceil(self.propagation_stamp_cost), ceil(self.propagation_stamp_cost_flexibility), ceil(self.peering_cost)]`). Upstream's comment on [7] reads "Transitional fractional-value stamp cost, will disappear after 1.6.2, where they will be in 5 directly". Implementations should expect [5] to become fractional and [7] to disappear. The defaults are `PROPAGATION_COST = 16.0`, `PROPAGATION_COST_FLEX = 3.0` and `PEERING_COST = 18.0`; a configured propagation cost is raised to at least `PROPAGATION_COST_MIN = 13.0` (`LXMF/LXMRouter.py:63-67` → `PEERING_COST          = 18.0`).
+The two cost lists mirror §4.3's [1]/[3] split. Element [7] carries the real, possibly fractional costs, and element [5] carries the same three rounded up, so LXMF ≤ 1.2 nodes, which only read [5], keep working (`LXMF/LXMRouter.py:391` → `ceil_costs    = [ceil(self.propagation_stamp_cost), ceil(self.propagation_stamp_cost_flexibility), ceil(self.peering_cost)]`). Upstream's comment on [7] reads "Transitional fractional-value stamp cost, will disappear after 1.6.2, where they will be in 5 directly". LXMF 1.3.2, released with RNS 1.6.2, still emits both, so expect [5] to become fractional and [7] to disappear in a later release. Since LXMF 1.3.2 the defaults are `PROPAGATION_COST = 22.5`, `PROPAGATION_COST_FLEX = 3.0` and `PEERING_COST = 23.2`, and a node peers only with nodes whose peering cost is at most `MAX_PEERING_COST = 31.5` (`LXMF/LXMRouter.py:63-67` → `PEERING_COST          = 23.2`). Through 1.3.1 they were 16.0, 3.0, 18.0 and 26.0. The rise offsets the dropped workblock expansion (§5.7.2). A configured propagation cost is raised to at least `PROPAGATION_COST_MIN = 13.0`.
 
 Cost sub-fields, read from [7] when present and from [5] otherwise:
 
 | Index | Name | Meaning |
 |---|---|---|
-| `[7][0]` / `[5][0]` | `stamp_cost` | Target cost of the **propagation stamp** a client appends to a message it submits to this node (§5.8.3 callout, `WORKBLOCK_EXPAND_ROUNDS_PN` per §5.7.2) |
-| `[7][1]` / `[5][1]` | `stamp_cost_flexibility` | Tolerance. The node accepts stamps worth at least `max(0, stamp_cost − stamp_cost_flexibility)` (`LXMF/LXMRouter.py:2579` → `min_accepted_cost  = max(0, self.propagation_stamp_cost-self.propagation_stamp_cost_flexibility)`) |
+| `[7][0]` / `[5][0]` | `stamp_cost` | Target cost of the **propagation stamp** a client appends to a message it submits to this node (§5.8.3 callout; non-expanded since LXMF 1.3.2, legacy 1000 rounds still accepted, per §5.7.2) |
+| `[7][1]` / `[5][1]` | `stamp_cost_flexibility` | Tolerance. The node accepts stamps worth at least `max(0, stamp_cost − stamp_cost_flexibility)` (`LXMF/LXMRouter.py:2581` → `min_accepted_cost  = max(0, self.propagation_stamp_cost-self.propagation_stamp_cost_flexibility)`) |
 | `[7][2]` / `[5][2]` | `peering_cost` | PoW cost for peering keys per §5.8.4 |
 
-Receivers parse this via `pn_announce_data_is_valid` (`LXMF/LXMF.py:239-275` → `def pn_announce_data_is_valid(data):`). It requires **at least** 7 elements (`len(data) < 7` is rejected) with type-correct positions. Since LXMF 1.3 it accepts float costs in [5], and when there is an eighth element it requires that to be a 3-element list of numbers (`LXMF/LXMF.py:261-262` → `# TODO: Transitional mechanism, remove after 1.6.2`). Every upstream reader then prefers [7]: `pn_stamp_cost_from_app_data` (`LXMF/LXMF.py:234` → `if len(data) > 7: return data[7][0]`), the PN announce handler (`LXMF/Handlers.py:70-74` → `if len(data) > 7:`), and the client's outbound propagation-cost lookup, which also clamps the result to `0..STAMP_COST_CAP` (`LXMF/LXMRouter.py::get_outbound_propagation_cost` → `target_propagation_cost = max(0, min(target_propagation_cost, RNS.Transport.STAMP_COST_CAP))`). Element [5] is never rounded down, so a reader that ignores [7] over-pays by less than one bit and is never rejected for it. **A client that misparses element [5] as a single integer (rather than a 3-element list) silently fails to compute the right peering / propagation stamp and is rejected** — this is the most common interop break in custom propagation-node implementations. A reader that insists on exactly 7 elements rejects every LXMF 1.3 node.
+Receivers parse this via `pn_announce_data_is_valid` (`LXMF/LXMF.py:239-277` → `def pn_announce_data_is_valid(data):`). It requires **at least** 7 elements (`len(data) < 7` is rejected) with type-correct positions. Since LXMF 1.3 it accepts float costs in [5], and when there is an eighth element it requires that to be a 3-element list of numbers (`LXMF/LXMF.py:263-264` → `# TODO: Transitional mechanism, remove after 1.6.2`). **Since LXMF 1.3.2 it also requires the metadata dict in [6] to contain `PN_META_IMPL_NAME` (`0xFE`) and `PN_META_VERSION` (`0x00`)** (§5.9.5) (`LXMF/LXMF.py:260-261` → `if not PN_META_IMPL_NAME in data[6]:`). Without them, an LXMF 1.3.2 client or peer does not recognise the node as a propagation node: the announce handler and the peering and outbound-cost paths all gate on this check. Upstream has emitted both keys since LXMF 1.2, so this only affects other implementations and LXMF ≤ 1.1 nodes. Every upstream reader then prefers [7]: `pn_stamp_cost_from_app_data` (`LXMF/LXMF.py:234` → `if len(data) > 7: return data[7][0]`), the PN announce handler (`LXMF/Handlers.py:70-74` → `if len(data) > 7:`), and the client's outbound propagation-cost lookup, which also clamps the result to `0..STAMP_COST_CAP` (`LXMF/LXMRouter.py::get_outbound_propagation_cost` → `target_propagation_cost = max(0, min(target_propagation_cost, RNS.Transport.STAMP_COST_CAP))`). Element [5] is never rounded down, so a reader that ignores [7] over-pays by less than one bit and is never rejected for it. **A client that misparses element [5] as a single integer (rather than a 3-element list) silently fails to compute the right peering / propagation stamp and is rejected** — this is the most common interop break in custom propagation-node implementations. A reader that insists on exactly 7 elements rejects every LXMF 1.3 node.
 
 > **Read [5] as ints *or* floats, and treat [7] as optional.** The same
 > forward-compatibility rule as §4.3 applies. Prefer [7] when present, otherwise
@@ -1494,22 +1505,22 @@ Verified by `tools/verify_lxmf_stamp_costs.py`.
 |---|---|
 | `LXMF/LXMRouter.py:632-637` → `def enable_propagation(self):` | propagation_destination construction (lazy since LXMF 1.3) and its link cost |
 | `LXMF/LXMRouter.py:53-54` → `DELIVERY_LINK_COST    = 3.25` | link-request stamp costs for `lxmf.delivery` / `lxmf.propagation` |
-| `LXMF/LXMRouter.py:2543-2556` → `def propagation_resource_advertised(self, resource):` | `from_static_only` gate, bypassed by the Resource app flag |
+| `LXMF/LXMRouter.py:2545-2558` → `def propagation_resource_advertised(self, resource):` | `from_static_only` gate, bypassed by the Resource app flag |
 | `LXMF/LXMRouter.py:76` → `PN_STAMP_THROTTLE     = 300` | default stamp-failure throttle window |
 | `LXMF/LXMRouter.py:387-401` → `def get_propagation_node_app_data(self):` | propagation announce app_data shape |
 | `LXMF/LXMRouter.py:766-767` → `self.offer_request,` | `/offer` and `/get` handler registration |
-| `LXMF/LXMRouter.py:1702-1781` → `def message_get_request(self,` | `message_get_request` handler (client `/get`); `:1743` → `response_messages =`, `:1769` → `response_messages.append(lxmf_data[:-LXStamper.STAMP_SIZE])`, `:1775-1776` → `self.client_propagation_messages_served +=` are the flat-list response and the stamp strip |
-| `LXMF/LXMRouter.py:1827-1864` → `def message_get_response(self,` | `message_get_response` — client side; `:1844-1847` → `for lxmf_data in` iterates bodies and rehashes them for the purge round |
-| `LXMF/LXMRouter.py:2828-2905` → `def lxmf_propagation(self,` | `lxmf_propagation` — ingest; `LXMF/LXMRouter.py::lxmf_propagation` → `transient_id =` derives `transient_id` pre-stamp, `:2877` → `stamped_data = lxmf_data+stamp_data` appends the stamp for storage |
-| `LXMF/LXMRouter.py:2603-2670` → `def offer_request(self,` | `offer_request` handler (peer `/offer`) |
+| `LXMF/LXMRouter.py:1704-1783` → `def message_get_request(self,` | `message_get_request` handler (client `/get`); `:1745` → `response_messages =`, `:1771` → `response_messages.append(lxmf_data[:-LXStamper.STAMP_SIZE])`, `:1777-1778` → `self.client_propagation_messages_served +=` are the flat-list response and the stamp strip |
+| `LXMF/LXMRouter.py:1829-1866` → `def message_get_response(self,` | `message_get_response` — client side; `:1846-1849` → `for lxmf_data in` iterates bodies and rehashes them for the purge round |
+| `LXMF/LXMRouter.py:2830-2907` → `def lxmf_propagation(self,` | `lxmf_propagation` — ingest; `LXMF/LXMRouter.py::lxmf_propagation` → `transient_id =` derives `transient_id` pre-stamp, `:2879` → `stamped_data = lxmf_data+stamp_data` appends the stamp for storage |
+| `LXMF/LXMRouter.py:2605-2672` → `def offer_request(self,` | `offer_request` handler (peer `/offer`) |
 | `LXMF/LXMPeer.py:14-31` → `OFFER_REQUEST_PATH =` | request-path, peer-state and error-response constants |
 | `LXMF/LXMPeer.py:269-496` → `def sync(self):` | initiator-side `/offer` flow (`sync` → `offer_response`) |
 | `LXMF/LXStamper.py::validate_peering_key` | peering-key PoW validation |
-| `LXMF/LXMF.py:239-275` → `def pn_announce_data_is_valid(data):` | `pn_announce_data_is_valid` parser |
+| `LXMF/LXMF.py:239-277` → `def pn_announce_data_is_valid(data):` | `pn_announce_data_is_valid` parser |
 
 ### 5.9 LXMF field constants and helper specifiers
 
-The `fields` dict inside an LXMF message (the 4th element of the msgpack array described in §5.3) is keyed by 1-byte integers. Upstream `LXMF/LXMF.py` (verified against LXMF 1.3.1 by `tools/verify_lxmf_fields.py`) defines the following allocations.
+The `fields` dict inside an LXMF message (the 4th element of the msgpack array described in §5.3) is keyed by 1-byte integers. Upstream `LXMF/LXMF.py` (verified against LXMF 1.3.2 by `tools/verify_lxmf_fields.py`) defines the following allocations.
 
 #### 5.9.1 Top-level `fields` dict keys
 
@@ -1620,11 +1631,11 @@ What upstream emits (`LXMF/LXMRouter.py::get_propagation_node_announce_metadata`
 
 | Key | Emitted | msgpack type | Value |
 |---|---|---|---|
-| `0xFE` `PN_META_IMPL_NAME` | always | **str** | `"lxmd"` |
-| `0x00` `PN_META_VERSION` | always | **str** | the LXMF package version, e.g. `"1.2.1"` |
+| `0xFE` `PN_META_IMPL_NAME` | always; **required by LXMF ≥ 1.3.2 readers** | **str** | `"lxmd"` |
+| `0x00` `PN_META_VERSION` | always; **required by LXMF ≥ 1.3.2 readers** | **str** | the LXMF package version, e.g. `"1.2.1"` |
 | `0x01` `PN_META_NAME` | only when the node has a name | **bytes** | UTF-8 node name |
 
-The other keys are allocated but not emitted. `0xFE` and `0x00` are new in LXMF 1.2; through LXMF 1.1.1 the dict held at most `0x01`, and an unnamed node announced `{}`. **The value types are mixed within one map**, and readers depend on that: `pn_name_from_app_data` and `LXMPeer.name` call `.decode("utf-8")` on `0x01` (`LXMF/LXMPeer.py::name` → `return self.metadata[PN_META_NAME].decode("utf-8")`). A receiver that decodes every value as bytes, or every value as str, mishandles whichever key it did not expect. Verified by `tools/verify_lxmf_fields.py`.
+The other keys are allocated but not emitted. Since LXMF 1.3.2, `pn_announce_data_is_valid` rejects an announce whose metadata lacks `0xFE` or `0x00` (§5.8.5), so a non-upstream propagation node must send both. Their values are only displayed (`lxmd` shows them as "Running"), not compared. `0xFE` and `0x00` are new in LXMF 1.2; through LXMF 1.1.1 the dict held at most `0x01`, and an unnamed node announced `{}`. **The value types are mixed within one map**, and readers depend on that: `pn_name_from_app_data` and `LXMPeer.name` call `.decode("utf-8")` on `0x01` (`LXMF/LXMPeer.py::name` → `return self.metadata[PN_META_NAME].decode("utf-8")`). A receiver that decodes every value as bytes, or every value as str, mishandles whichever key it did not expect. Verified by `tools/verify_lxmf_fields.py`.
 
 > ⚠️ **UNVERIFIED:** the value types of the allocated-but-unemitted keys (`0x02`–`0x05`, `0xFF`) are not pinned by any upstream producer. Implementations should preserve unknown keys round-trip rather than dropping them.
 
@@ -1755,18 +1766,18 @@ The layout above does not change, but since RNS 1.6 the initiator's ephemeral X2
 SHA-256(dest_hash(16) || initiator_Ed25519_pub(32) || initiator_X25519_pub(32))  <=  target(lr_cost)
 ```
 
-where `target` is the fractional-cost target of §5.7.2. The Ed25519 key is generated first and fixes the material (`RNS/Link.py:359` → `self.stamp_material = self.destination.hash + self.sig_pub_bytes`). X25519 keypairs are then drawn until one meets the cost (`:364` → `stamped_key, v = generate_stamped_key(material=self.stamp_material, stamp_cost=self.stamp_cost)`).
+where `target` is the fractional-cost target of §5.7.2. The Ed25519 key is generated first and fixes the material (`RNS/Link.py:367` → `self.stamp_material = self.destination.hash + self.sig_pub_bytes`). X25519 keypairs are then drawn until one meets the cost (`:372` → `stamped_key, v = generate_stamped_key(material=self.stamp_material, stamp_cost=self.stamp_cost)`).
 
-- **Initiator.** It stamps when the destination announced a cost in its §4.7 trailer (`RNS/Link.py:311` → `self.stamp_cost = RNS.Identity.recall_link_cost(self.destination.hash)`), or with `LR_COST = 12.5` when `ALWAYS_STAMP_LRS` is set. That option is off by default (`:312` → `if self.stamp_cost == None and RNS.Transport.ALWAYS_STAMP_LRS: self.stamp_cost = RNS.Transport.LR_COST`). A stamped LINKREQUEST is built on a background thread and sent once the key is found. Generation is given `LINK_STAMP_TIMEOUT = 15` s. On failure or timeout the link closes locally with `teardown_reason = STAMP_FAILURE` (§6.7.4) and nothing is sent.
-- **Responder.** `Link.validate_request` always measures the key's value and records it on `link.stamp_cost`. It refuses the request (no LRPROOF) only when `LR_STAMPS_ENFORCED` is set and the key misses the destination's own `get_link_cost()` (`RNS/Link.py:195` → `if RNS.Transport.LR_STAMPS_ENFORCED and not stamp_valid(peer_pub_bytes, owner.get_link_cost(), stamp_material)`). Enforcement is off by default and is enabled by `[stamps] enforce_stamps`. The announced cost comes from `Destination.set_link_cost`, capped at `LINK_COST_CAP = 40`, or defaults to `LR_COST`.
+- **Initiator.** It stamps at the cost the destination announced in its §4.7 trailer (`RNS/Link.py:319` → `self.stamp_cost = RNS.Identity.recall_link_cost(self.destination.hash)`). With no announced cost it stamps at `LR_COST = 12.5` when `ALWAYS_STAMP_LRS` is set (`:320` → `if self.stamp_cost == None and RNS.Transport.ALWAYS_STAMP_LRS: self.stamp_cost = RNS.Transport.LR_COST`). That is the default since RNS 1.6.2 (`RNS/Transport.py:197` → `ALWAYS_STAMP_LRS            = True`), so a 1.6.2 initiator stamps every LINKREQUEST. Through 1.6.1 it was off. A stamped LINKREQUEST is built on a background thread and sent once the key is found. Generation is given `LINK_STAMP_TIMEOUT = 15` s. On failure or timeout the link closes locally with `teardown_reason = STAMP_FAILURE` (§6.7.4) and nothing is sent.
+- **Responder.** `Link.validate_request` always measures the key's value and records it on `link.stamp_cost`. It refuses the request (no LRPROOF) when `LR_STAMPS_ENFORCED` is set and the key misses the destination's own `get_link_cost()` (`RNS/Link.py:198` → `if RNS.Transport.LR_STAMPS_ENFORCED and not stamp_valid(peer_pub_bytes, owner.get_link_cost(), stamp_material)`). Since RNS 1.6.2 enforcement is on by default (`RNS/Transport.py:193` → `LR_STAMPS_ENFORCED          = True`). As with announces (§4.7), `[stamps] enforce_stamps = no` does not turn it off. Through 1.6.1 it was off unless `enforce_stamps = yes`. The required cost comes from `Destination.set_link_cost`, capped at `LINK_COST_CAP = 40`. A destination that never set one **still requires `LR_COST = 12.5`**, because `get_link_cost()` falls back to it (`RNS/Destination.py:433-434` → `if cost == None: cost = RNS.Transport.LR_COST`).
 
-For a clean-room initiator: an unstamped LINKREQUEST, i.e. any freshly generated X25519 key, is accepted by every upstream responder that does not enforce. Against an enforcing responder the request is silently ignored, and the initiator sees an ordinary establishment timeout. Verified by `tools/verify_link_request_stamp.py`.
+For a clean-room initiator: **an RNS 1.6.2 responder refuses an unstamped LINKREQUEST**, i.e. any freshly generated X25519 key that happens to miss cost 12.5. The request is silently ignored, and the initiator sees an ordinary establishment timeout. This applies to every destination, including ones that announce no link cost. Stamp at the announced `lr_cost`, or at 12.5 when there is none. Responders through RNS 1.6.1 accept unstamped requests unless configured to enforce. Verified by `tools/verify_link_request_stamp.py`.
 
 ### 6.2 LRPROOF (responder → initiator)
 
 A `packet_type = PROOF (3)` with `context = 0xff`, addressed to the link itself — i.e. `dest_hash` in the packet header is the 16-byte `link_id` (`RNS/Packet.py::pack` → `if self.context == Packet.LRPROOF:`: when context is `LRPROOF`, `header += destination.link_id` and the body is appended unencrypted).
 
-Body (`proof_data` at `RNS/Link.py:457` → `proof_data = signature+self.pub_bytes+signalling_bytes`):
+Body (`proof_data` at `RNS/Link.py:482` → `proof_data = signature+self.pub_bytes+signalling_bytes`):
 
 ```
 signature(64) || responder_X25519_pub(32) || [signalling(3)]
@@ -1798,7 +1809,7 @@ hashable_part = byte(flags & 0x0F) || raw[N:]
 
 The "hashable part" deliberately strips `header_type`, `context_flag`, `transport_type` (top 4 bits of flags — modifiable by transit relays), the `hops` byte (modified by every relay), and (for HEADER_2) the `transport_id` (added by the originator and re-written by each relay). What remains in both cases is the low nibble of flags + dest_hash + context + body, so the resulting `link_id` is the same whether the LINKREQUEST is hashed at the initiator (HEADER_1) or at the responder after one or more transport relays (HEADER_2). Both sides agree on the 16-byte ID.
 
-For LINKREQUEST packets specifically, the trailing signalling bytes (if present, indicated by `len(packet.data) > Link.ECPUBSIZE` in `link_id_from_lr_packet` at `RNS/Link.py:422-428` → `def link_id_from_lr_packet(packet):`) are stripped from the END of `hashable_part` before hashing, so the link_id is invariant under MTU-discovery signalling.
+For LINKREQUEST packets specifically, the trailing signalling bytes (if present, indicated by `len(packet.data) > Link.ECPUBSIZE` in `link_id_from_lr_packet` at `RNS/Link.py:447-453` → `def link_id_from_lr_packet(packet):`) are stripped from the END of `hashable_part` before hashing, so the link_id is invariant under MTU-discovery signalling.
 
 ### 6.4 Session keys and link activation
 
@@ -1831,7 +1842,7 @@ After validating the responder's LRPROOF and deriving session keys, the initiato
 | body (plaintext) | `umsgpack.packb(rtt_seconds)` — a single msgpack float64 (9 bytes) carrying the initiator's measured RTT in seconds (LRREQ-send to LRPROOF-receive) |
 | body (wire) | the plaintext above, encrypted with the link's session keys per §3.1 (link form Token, no `eph_pub` prefix) |
 
-Source: `RNS/Link.py:522-524` → `rtt_data = umsgpack.packb(self.rtt)` constructs and sends the packet immediately after LRPROOF validation:
+Source: `RNS/Link.py:547-549` → `rtt_data = umsgpack.packb(self.rtt)` constructs and sends the packet immediately after LRPROOF validation:
 
 ```python
 rtt_data   = umsgpack.packb(self.rtt)
@@ -1839,11 +1850,11 @@ rtt_packet = RNS.Packet(self, rtt_data, context=RNS.Packet.LRRTT)
 rtt_packet.send()
 ```
 
-The responder uses receipt of LRRTT as the trigger to transition its link state from `HANDSHAKE` to `ACTIVE` (`RNS/Link.py:603-625` → `def rtt_packet(self,`). The initiator transitions independently upon LRPROOF validation (`Link.py::validate_proof` → `self.status = Link.ACTIVE`); the responder MUST NOT transition before LRRTT arrives. The responder routes context `LRRTT` to `Link.rtt_packet()` from its main `receive()` dispatch at `RNS/Link.py:1111-1114` → `elif packet.context == RNS.Packet.LRRTT:`.
+The responder uses receipt of LRRTT as the trigger to transition its link state from `HANDSHAKE` to `ACTIVE` (`RNS/Link.py:628-650` → `def rtt_packet(self,`). The initiator transitions independently upon LRPROOF validation (`Link.py::validate_proof` → `self.status = Link.ACTIVE`); the responder MUST NOT transition before LRRTT arrives. The responder routes context `LRRTT` to `Link.rtt_packet()` from its main `receive()` dispatch at `RNS/Link.py:1144-1147` → `elif packet.context == RNS.Packet.LRRTT:`.
 
-`Link.rtt_packet()` is also the only path on the responder side that fires the `link_established` callback (`Link.py:620` → `if self.owner.callbacks.link_established`). Without that callback, application layers cannot install link-state policies that depend on `ACTIVE` — most importantly, LXMF's `LXMRouter.delivery_link_established` (`LXMF/LXMRouter.py:2294-2300` → `def delivery_link_established(self,`) only calls `link.set_resource_strategy(ACCEPT_APP)` from this callback. Until that strategy is installed, the responder's `Link.receive()` hits the silent-drop branch `elif self.resource_strategy == Link.ACCEPT_NONE: pass` (`RNS/Link.py:1154` → `elif self.resource_strategy == Link.ACCEPT_NONE:`) on every inbound `RESOURCE_ADV`, and any oversize LXMF delivered as a Resource is discarded with no log line at default levels. This is silent, end-to-end, default-config message loss for an initiator that completes LRPROOF and immediately sends RESOURCE_ADV without first sending LRRTT.
+`Link.rtt_packet()` is also the only path on the responder side that fires the `link_established` callback (`Link.py:645` → `if self.owner.callbacks.link_established`). Without that callback, application layers cannot install link-state policies that depend on `ACTIVE` — most importantly, LXMF's `LXMRouter.delivery_link_established` (`LXMF/LXMRouter.py:2296-2302` → `def delivery_link_established(self,`) only calls `link.set_resource_strategy(ACCEPT_APP)` from this callback. Until that strategy is installed, the responder's `Link.receive()` hits the silent-drop branch `elif self.resource_strategy == Link.ACCEPT_NONE: pass` (`RNS/Link.py:1187` → `elif self.resource_strategy == Link.ACCEPT_NONE:`) on every inbound `RESOURCE_ADV`, and any oversize LXMF delivered as a Resource is discarded with no log line at default levels. This is silent, end-to-end, default-config message loss for an initiator that completes LRPROOF and immediately sends RESOURCE_ADV without first sending LRRTT.
 
-The exact RTT value reported is non-load-bearing: the responder takes `max(its_own_measurement, initiator_reported)` (`Link.py:609` → `self.rtt = max(measured_rtt,`). Implementations that don't have an accurate RTT measurement at this point may report a coarse estimate or zero — the responder's measurement carries forward when the initiator reports a smaller value. The value is, however, included in the encrypted body and so is integrity-bound to the link session keys; a peer that fails to encrypt this body with the correct link keys will fail decrypt and `rtt_packet` returns without transitioning to `ACTIVE`.
+The exact RTT value reported is non-load-bearing: the responder takes `max(its_own_measurement, initiator_reported)` (`Link.py:634` → `self.rtt = max(measured_rtt,`). Implementations that don't have an accurate RTT measurement at this point may report a coarse estimate or zero — the responder's measurement carries forward when the initiator reports a smaller value. The value is, however, included in the encrypted body and so is integrity-bound to the link session keys; a peer that fails to encrypt this body with the correct link keys will fail decrypt and `rtt_packet` returns without transitioning to `ACTIVE`.
 
 #### 6.4.3 Header type for post-handshake DATA and Resource
 
@@ -1910,7 +1921,7 @@ implicit body  =                     signature(64)
 Where:
 
 - `packet_hash = Identity.full_hash(original_packet.get_hashable_part())` — the full SHA-256 (32 bytes, **not** truncated to 16) of the prove-target packet's hashable part. `get_hashable_part` is the same recipe used for `link_id` derivation in §6.3, so the proof binds to the version of the packet that survived any HEADER_1↔HEADER_2 conversion in transit (the high nibble of flags, hops byte, and any HEADER_2 transport_id are stripped before hashing).
-- `signature` is the destination's (or link's) Ed25519 signature **over `packet_hash`**, NOT over the proof body itself. The signing key is the destination's long-term Ed25519 private key for an opportunistic DATA proof, or **the link's Ed25519 signing key** (`Link.sig_prv`, `RNS/Link.py:304` → `self.sig_prv = self.owner.identity.sig_prv` / `:317` → `self.sig_prv = Ed25519PrivateKey.generate()` in RNS 1.6.1, or `:356` → `self.sig_prv        = Ed25519PrivateKey.generate()` when the request is stamped, §6.1.1) for a Link DATA proof — the owner identity's long-term key on the responder side, the link's ephemeral Ed25519 keypair on the initiator side. (The HKDF-derived `signing_key` from §6.4.1 is a separate **symmetric HMAC key** for the link Token form §3.1 — it cannot produce an Ed25519 signature and is not used here.)
+- `signature` is the destination's (or link's) Ed25519 signature **over `packet_hash`**, NOT over the proof body itself. The signing key is the destination's long-term Ed25519 private key for an opportunistic DATA proof, or **the link's Ed25519 signing key** (`Link.sig_prv`, `RNS/Link.py:312` → `self.sig_prv = self.owner.identity.sig_prv` / `:325` → `self.sig_prv = Ed25519PrivateKey.generate()` in RNS 1.6.2, or `:364` → `self.sig_prv        = Ed25519PrivateKey.generate()` when the request is stamped, §6.1.1) for a Link DATA proof — the owner identity's long-term key on the responder side, the link's ephemeral Ed25519 keypair on the initiator side. (The HKDF-derived `signing_key` from §6.4.1 is a separate **symmetric HMAC key** for the link Token form §3.1 — it cannot produce an Ed25519 signature and is not used here.)
 
 The two forms are distinguished **purely by length** at the receiver. `PacketReceipt.validate_proof` (`RNS/Packet.py:503-547` → `def validate_proof(self, proof,`) dispatches on `len(proof) == 96` (explicit) vs `len(proof) == 64` (implicit); lengths matching neither are rejected outright. There is no flag bit or context byte that signals which form is being used — wire length is the only signal.
 
@@ -1934,7 +1945,7 @@ def prove(self, packet, destination=None):
 
 The default upstream value is `Reticulum.__use_implicit_proof = True` (`RNS/Reticulum.py::__init__` → `Reticulum.__use_implicit_proof`), so **upstream emits the 64-byte implicit form by default**. The 96-byte explicit form is only emitted when the operator's `[reticulum]` config sets `use_implicit_proof = No`. A clean-room implementation that hardcodes either single form will fail to interop with peers running the other one — receiver-side validators handle both, but a hardcoded sender writing the wrong length to the wire is not negotiable.
 
-**DATA on an active Link** — `RNS.Link.prove_packet(packet)` at `RNS/Link.py:464-475` → `def prove_packet(self,`:
+**DATA on an active Link** — `RNS.Link.prove_packet(packet)` at `RNS/Link.py:489-500` → `def prove_packet(self,`:
 
 ```python
 def prove_packet(self, packet):
@@ -1944,7 +1955,7 @@ def prove_packet(self, packet):
     proof.send()
 ```
 
-with the upstream comment `# TODO: Hardcoded as explicit proof for now`. Link DATA proofs are **always** the 96-byte explicit form in RNS 1.6.1 regardless of the `use_implicit_proof` setting, and the matching `validate_link_proof` at `RNS/Packet.py:457-501` → `def validate_link_proof(self,` has the implicit-form branch commented out with the same note. Today, Link DATA proofs are explicit-only on both ends; an implementation may match this behavior with a single hardcoded length on the link path, but should be ready to revisit if upstream re-enables the implicit branch (no fixed timeline).
+with the upstream comment `# TODO: Hardcoded as explicit proof for now`. Link DATA proofs are **always** the 96-byte explicit form in RNS 1.6.2 regardless of the `use_implicit_proof` setting, and the matching `validate_link_proof` at `RNS/Packet.py:457-501` → `def validate_link_proof(self,` has the implicit-form branch commented out with the same note. Today, Link DATA proofs are explicit-only on both ends; an implementation may match this behavior with a single hardcoded length on the link path, but should be ready to revisit if upstream re-enables the implicit branch (no fixed timeline).
 
 #### 6.5.3 Where the proof packet is addressed
 
@@ -1966,7 +1977,7 @@ implicit form (64 bytes total body):
 [ 64B Ed25519_signature(SHA256(get_hashable_part(original_packet))) ]
 ```
 
-Note `context = 0x00 (NONE)` in both cases — the proof-ness is conveyed by `packet_type = PROOF (3)` in the flag byte, not by a context. This is in contrast to LRPROOF (which uses `context = 0xFF`) and RESOURCE_PRF (which uses `context = 0x05`). The `LINKPROOF (0xFD)` context constant defined at `RNS/Packet.py:90` → `LINKPROOF = 0xFD` is reserved but not actually used by either prove path in RNS 1.6.1.
+Note `context = 0x00 (NONE)` in both cases — the proof-ness is conveyed by `packet_type = PROOF (3)` in the flag byte, not by a context. This is in contrast to LRPROOF (which uses `context = 0xFF`) and RESOURCE_PRF (which uses `context = 0x05`). The `LINKPROOF (0xFD)` context constant defined at `RNS/Packet.py:90` → `LINKPROOF = 0xFD` is reserved but not actually used by either prove path in RNS 1.6.2.
 
 #### 6.5.5 Receiver tolerance
 
@@ -1992,7 +2003,7 @@ byte 1 :  m m m m m m m m       — mtu[15..8]
 byte 2 :  m m m m m m m m       — mtu[7..0]
 ```
 
-Encoded by `RNS/Link.py:149-152` → `def signalling_bytes(mtu,`:
+Encoded by `RNS/Link.py:152-155` → `def signalling_bytes(mtu,`:
 
 ```python
 @staticmethod
@@ -2016,9 +2027,9 @@ The mtu decode trick: the full 24-bit value of all three bytes is masked with th
 
 #### 6.6.2 Mode field
 
-3-bit value (0..7) at the top of byte 0. Defined values, with `RNS/Link.py:126-138` → `MODE_AES128_CBC =`:
+3-bit value (0..7) at the top of byte 0. Defined values, with `RNS/Link.py:127-139` → `MODE_AES128_CBC =`:
 
-| Mode | Name | Status in RNS 1.6.1 | Derived key length |
+| Mode | Name | Status in RNS 1.6.2 | Derived key length |
 |---|---|---|---|
 | `0x00` | `MODE_AES128_CBC` | Defined, NOT enabled (sender-side will raise `TypeError`) | 32 bytes |
 | `0x01` | `MODE_AES256_CBC` | Default; the only enabled mode (`ENABLED_MODES = [0x01]`) | 64 bytes |
@@ -2026,7 +2037,7 @@ The mtu decode trick: the full 24-bit value of all three bytes is masked with th
 | `0x03` | `MODE_OTP_RESERVED` | Reserved, not enabled | — |
 | `0x04`–`0x07` | `MODE_PQ_RESERVED_*` | Reserved for the post-quantum migration; not enabled | — |
 
-The `derived_key_length` at `RNS/Link.py:439-440` → `if self.mode == Link.MODE_AES128_CBC:` is what the HKDF in §6.4 produces, split as `signing_key(32) || encrypt_key(32)` for the AES-256 path or `signing_key(16) || encrypt_key(16)` for the AES-128 path.
+The `derived_key_length` at `RNS/Link.py:464-465` → `if self.mode == Link.MODE_AES128_CBC:` is what the HKDF in §6.4 produces, split as `signing_key(32) || encrypt_key(32)` for the AES-256 path or `signing_key(16) || encrypt_key(16)` for the AES-128 path.
 
 A receiver MUST tolerate seeing any 3-bit value in the mode field on inbound traffic — `mode_from_lr_packet` returns the raw integer without validating it against `ENABLED_MODES`. The mode is enforced at handshake time (`Link.handshake` at line 353-368): unknown / disabled modes raise `TypeError` and the link transitions to `CLOSED` rather than `ACTIVE`. Senders MUST NOT emit any mode value not in `ENABLED_MODES` — `signalling_bytes()` raises if you try.
 
@@ -2046,7 +2057,7 @@ else:
     signalling_bytes = Link.signalling_bytes(RNS.Reticulum.MTU, self.mode)
 ```
 
-When the responder emits an LRPROOF with signalling, the encoded `mtu` is the **min** of its own next-hop view and what arrived in the LINKREQUEST. In RNS 1.6.1 the clamp is performed by transit relays in the DATA forwarding path (`RNS/Transport.py:2437-2465` → `if packet.packet_type == RNS.Packet.LINKREQUEST:`), which rewrite the LINKREQUEST's signalling bytes in place before forwarding so the responder's `Link.validate_request` (`RNS/Link.py:187-210` → `def validate_request(owner,`) sees the already-clamped value:
+When the responder emits an LRPROOF with signalling, the encoded `mtu` is the **min** of its own next-hop view and what arrived in the LINKREQUEST. In RNS 1.6.2 the clamp is performed by transit relays in the DATA forwarding path (`RNS/Transport.py:2437-2465` → `if packet.packet_type == RNS.Packet.LINKREQUEST:`), which rewrite the LINKREQUEST's signalling bytes in place before forwarding so the responder's `Link.validate_request` (`RNS/Link.py:190-213` → `def validate_request(owner,`) sees the already-clamped value:
 
 ```python
 path_mtu = Link.mtu_from_lr_packet(packet) or Reticulum.MTU
@@ -2059,7 +2070,7 @@ if nh_mtu < path_mtu:
 
 The clamp is rewritten **into the LINKREQUEST packet's data buffer in place** before that packet enters the responder's `Destination.receive` path, so the responder's eventual LRPROOF carries the clamped value, not the originally-requested one. The clamp also affects link_id derivation: `link_id_from_lr_packet` strips trailing signalling bytes before hashing (per §6.3), so this in-place rewrite doesn't change the link_id even though it does change the wire bytes.
 
-The initiator reads `confirmed_mtu` back via `mtu_from_lp_packet` during LRPROOF validation (`RNS/Link.py:491-494` → `if self.initiator and len(packet.data)`), accepts it as `link.mtu`, and the link's `mdu` (max data unit per packet for §3.1 link-derived Token traffic) is recomputed via `update_mdu()`.
+The initiator reads `confirmed_mtu` back via `mtu_from_lp_packet` during LRPROOF validation (`RNS/Link.py:516-519` → `if self.initiator and len(packet.data)`), accepts it as `link.mtu`, and the link's `mdu` (max data unit per packet for §3.1 link-derived Token traffic) is recomputed via `update_mdu()`.
 
 #### 6.6.4 Presence detection — length only
 
@@ -2070,9 +2081,9 @@ Both directions detect the optional signalling slot **purely by packet body leng
 | LINKREQUEST | `ECPUBSIZE = 64` | `ECPUBSIZE + LINK_MTU_SIZE = 67` |
 | LRPROOF     | `SIGLENGTH//8 + ECPUBSIZE//2 = 96` | `... + LINK_MTU_SIZE = 99` |
 
-Where `ECPUBSIZE = 64` is the combined initiator ephemeral X25519 + Ed25519 public key (`Link.py:70` → `ECPUBSIZE = 32+32`), and `SIGLENGTH//8 = 64` is the responder's Ed25519 signature.
+Where `ECPUBSIZE = 64` is the combined initiator ephemeral X25519 + Ed25519 public key (`Link.py:71` → `ECPUBSIZE = 32+32`), and `SIGLENGTH//8 = 64` is the responder's Ed25519 signature.
 
-Receivers MUST handle both forms. `validate_request` at `RNS/Link.py:187-198` → `def validate_request(owner,` checks `len(data) == ECPUBSIZE` OR `len(data) == ECPUBSIZE+LINK_MTU_SIZE` and rejects anything else. The same length-dispatch is in `validate_proof` for the LRPROOF side at `RNS/Link.py:491-496` → `if self.initiator and len(packet.data)`. There is no flag bit signalling presence — wire length is the only signal.
+Receivers MUST handle both forms. `validate_request` at `RNS/Link.py:190-201` → `def validate_request(owner,` checks `len(data) == ECPUBSIZE` OR `len(data) == ECPUBSIZE+LINK_MTU_SIZE` and rejects anything else. The same length-dispatch is in `validate_proof` for the LRPROOF side at `RNS/Link.py:516-521` → `if self.initiator and len(packet.data)`. There is no flag bit signalling presence — wire length is the only signal.
 
 #### 6.6.5 Inclusion in LRPROOF signed_data
 
@@ -2092,11 +2103,11 @@ The 64-byte form exists on the wire because **relays strip the signalling**. A t
 
 ### 6.7 KEEPALIVE and link teardown
 
-A Link goes through five states (`RNS/Link.py:110-114` → `PENDING = 0x00`): `PENDING → HANDSHAKE → ACTIVE → STALE → CLOSED`. `KEEPALIVE` and `LINKCLOSE` are the two control-plane packet types that drive transitions out of `ACTIVE`.
+A Link goes through five states (`RNS/Link.py:111-115` → `PENDING = 0x00`): `PENDING → HANDSHAKE → ACTIVE → STALE → CLOSED`. `KEEPALIVE` and `LINKCLOSE` are the two control-plane packet types that drive transitions out of `ACTIVE`.
 
 #### 6.7.1 KEEPALIVE (`context = 0xFA`)
 
-Cadence (`RNS/Link.py:883-885` → `def __update_keepalive(self):`):
+Cadence (`RNS/Link.py:908-910` → `def __update_keepalive(self):`):
 
 ```python
 def __update_keepalive(self):
@@ -2114,9 +2125,9 @@ def send_keepalive(self):
     keepalive_packet.send()
 ```
 
-Body is a single byte `0xFF` — the "ping" sentinel. **KEEPALIVE is NOT Token-encrypted** — `RNS/Packet.py` `pack()` puts `KEEPALIVE` in its not-encrypted branch alongside `RESOURCE`, `RESOURCE_PRF`, link `PROOF`, and `CACHE_REQUEST` (`self.ciphertext = self.data`, `Packet.py:211-214` → `elif self.context == Packet.KEEPALIVE:` in RNS 1.6.1). The wire body is the single sentinel byte in the clear — no IV, no ciphertext expansion, no HMAC.
+Body is a single byte `0xFF` — the "ping" sentinel. **KEEPALIVE is NOT Token-encrypted** — `RNS/Packet.py` `pack()` puts `KEEPALIVE` in its not-encrypted branch alongside `RESOURCE`, `RESOURCE_PRF`, link `PROOF`, and `CACHE_REQUEST` (`self.ciphertext = self.data`, `Packet.py:211-214` → `elif self.context == Packet.KEEPALIVE:` in RNS 1.6.2). The wire body is the single sentinel byte in the clear — no IV, no ciphertext expansion, no HMAC.
 
-The **responder** receives this in `Link.receive` at `RNS/Link.py:1219-1223` → `elif packet.context == RNS.Packet.KEEPALIVE:` and answers with the "pong" sentinel (in 1.2.4 the body is `bytes([0xFE])`):
+The **responder** receives this in `Link.receive` at `RNS/Link.py:1252-1256` → `elif packet.context == RNS.Packet.KEEPALIVE:` and answers with the "pong" sentinel (in 1.2.4 the body is `bytes([0xFE])`):
 
 ```python
 elif packet.context == RNS.Packet.KEEPALIVE:
@@ -2130,7 +2141,7 @@ So:
 - **Pong** = responder → initiator, body `0xFE`.
 - Only the initiator originates KEEPALIVE traffic. The responder never spontaneously pings.
 
-Both sentinel bytes are arbitrary; what actually matters for keep-alive purposes is that *any* inbound traffic on the link refreshes `last_inbound` (the watchdog's anchor for staleness decisions). KEEPALIVE packets do **not** generate a PROOF receipt — the link-DATA proof path in `RNS/Link.py` `receive()` is gated on `packet.context == RNS.Packet.NONE` (`Link.py:1039` → `if packet.context == RNS.Packet.NONE:` in RNS 1.6.1), and KEEPALIVE takes its own branch at line 1130-1134. So a successful ping/pong exchange resets the staleness clock on **both** sides via the two-packet exchange itself: ping → pong (no pong-proof).
+Both sentinel bytes are arbitrary; what actually matters for keep-alive purposes is that *any* inbound traffic on the link refreshes `last_inbound` (the watchdog's anchor for staleness decisions). KEEPALIVE packets do **not** generate a PROOF receipt — the link-DATA proof path in `RNS/Link.py` `receive()` is gated on `packet.context == RNS.Packet.NONE` (`Link.py:1064` → `if packet.context == RNS.Packet.NONE:` in RNS 1.6.2), and KEEPALIVE takes its own branch at line 1130-1134. So a successful ping/pong exchange resets the staleness clock on **both** sides via the two-packet exchange itself: ping → pong (no pong-proof).
 
 A clean-room responder MUST emit the pong on inbound `0xFF`; without it the initiator's watchdog will declare the link stale on the next cycle.
 
@@ -2149,7 +2160,7 @@ elif self.status == Link.STALE:
 
 `teardown_reason` is set to `Link.TIMEOUT` (constant value `0x01`) so the application's `link_closed_callback` can distinguish "the peer went dark" from "the peer cleanly closed".
 
-There is also an explicit-cleanup path: after a STALE-induced teardown the watchdog adds a final grace period of `RTT × KEEPALIVE_TIMEOUT_FACTOR + STALE_GRACE` (= `RTT × 4 + 5s`) at line 754 to allow a delayed reply to bring the link back into ACTIVE before final teardown — but in upstream RNS 1.6.1 the `STALE → CLOSED` transition runs immediately on the next watchdog pass without consulting that grace period. The grace constant lives in case a future revision restores the soft-stale window.
+There is also an explicit-cleanup path: after a STALE-induced teardown the watchdog adds a final grace period of `RTT × KEEPALIVE_TIMEOUT_FACTOR + STALE_GRACE` (= `RTT × 4 + 5s`) at line 754 to allow a delayed reply to bring the link back into ACTIVE before final teardown — but in upstream RNS 1.6.2 the `STALE → CLOSED` transition runs immediately on the next watchdog pass without consulting that grace period. The grace constant lives in case a future revision restores the soft-stale window.
 
 #### 6.7.3 LINKCLOSE (`context = 0xFC`)
 
@@ -2165,7 +2176,7 @@ Wire form:
 - `packet_type = DATA (0)`, `context = 0xFC`, `dest_hash = link_id`.
 - Body is the **16-byte link_id**, Token-encrypted by the link's session key.
 
-The peer's receiver path at `RNS/Link.py:1116-1117` → `elif packet.context == RNS.Packet.LINKCLOSE:` calls `teardown_packet(packet)` (line 674-683):
+The peer's receiver path at `RNS/Link.py:1149-1150` → `elif packet.context == RNS.Packet.LINKCLOSE:` calls `teardown_packet(packet)` (line 674-683):
 
 ```python
 def teardown_packet(self, packet):
@@ -2190,14 +2201,14 @@ After `link_closed()` (line 685-710) runs:
 
 #### 6.7.4 Teardown reason codes
 
-`Link.teardown_reason` is set to one of (`RNS/Link.py:116-118` → `TIMEOUT = 0x01`, plus `:119` → `STAMP_FAILURE = 0x04` since RNS 1.6):
+`Link.teardown_reason` is set to one of (`RNS/Link.py:117-119` → `TIMEOUT = 0x01`, plus `:120` → `STAMP_FAILURE = 0x04` since RNS 1.6):
 
 | Constant | Hex | Meaning |
 |---|---|---|
 | `TIMEOUT` | `0x01` | Watchdog STALE → CLOSED transition. No LINKCLOSE was received. |
 | `INITIATOR_CLOSED` | `0x02` | This side is the responder; the initiator sent a LINKCLOSE. |
 | `DESTINATION_CLOSED` | `0x03` | This side is the initiator; the responder sent a LINKCLOSE. |
-| `STAMP_FAILURE` | `0x04` | RNS ≥ 1.6, initiator only. Generating the link-request stamp (§6.1.1) failed, timed out or was cancelled, so no LINKREQUEST was sent (`RNS/Link.py:340` → `self.teardown_reason = Link.STAMP_FAILURE`). |
+| `STAMP_FAILURE` | `0x04` | RNS ≥ 1.6, initiator only. Generating the link-request stamp (§6.1.1) failed, timed out or was cancelled, so no LINKREQUEST was sent (`RNS/Link.py:348` → `self.teardown_reason = Link.STAMP_FAILURE`). |
 
 These are local-state values, not on the wire — the LINKCLOSE packet itself doesn't carry a reason code. The recipient just infers whether the close came from the other side based on whether they're initiator or responder.
 
@@ -2220,7 +2231,7 @@ Link control packets. Used by the initiator to prove which long-term
 identity is making the request without re-running the Link handshake;
 §11.6 covers the calling context on the NomadNet REQUEST path.
 
-`Link.identify(identity)` (`RNS/Link.py:541-557` → `def identify(self,` in RNS 1.6.1):
+`Link.identify(identity)` (`RNS/Link.py:566-582` → `def identify(self,` in RNS 1.6.2):
 
 ```python
 def identify(self, identity):
@@ -2253,7 +2264,7 @@ link-encrypted per §3.1 link-derived form like ordinary link DATA —
 `context = 0xFB` is NOT in `RNS/Packet.py` `pack()`'s not-encrypted
 set, unlike KEEPALIVE (§6.7.1) or link `PROOF` (§6.5).
 
-The responder's `receive()` (`RNS/Link.py:1059-1078` → `elif packet.context == RNS.Packet.LINKIDENTIFY:`) decrypts the
+The responder's `receive()` (`RNS/Link.py:1092-1111` → `elif packet.context == RNS.Packet.LINKIDENTIFY:`) decrypts the
 body, splits off the 64-byte public_key prefix, reconstructs
 `signed_data = link_id || public_key`, verifies the signature, and on
 success sets `self.remote_identity` so subsequent REQUEST handlers can
@@ -2367,7 +2378,7 @@ A clean-room client that only implements opportunistic LXMF can ignore Channel e
 
 ### 7.1 Path requests: peers send `path?` before opportunistic LXMF when no path is known
 
-The path-request preamble in upstream LXMF is **conditional, not unconditional** (verified by `tools/verify_path_request.py` against LXMF 1.3.1):
+The path-request preamble in upstream LXMF is **conditional, not unconditional** (verified by `tools/verify_path_request.py` against LXMF 1.3.2):
 
 ```python
 # LXMF/LXMRouter.py::handle_outbound, ~line 1777
@@ -2379,7 +2390,7 @@ if not RNS.Transport.has_path(destination_hash) and lxmessage.method == LXMessag
 
 In other words: a `path?` is sent before the LXM **only when no entry exists in `Transport.path_table`** for the target — `has_path()` is just a key-presence check via `LXMRouter.handle_outbound`. Existing-but-stale path entries are NOT replaced by this preamble; LXMF instead leans on the periodic `Transport.jobs` cycle to evict expired path entries (`stale_paths` accumulator at `RNS/Transport.py:929+`), after which the next outbound LXM rediscovers the unknown-path branch and triggers the `request_path`. A second `request_path` is issued from the retry path (`LXMRouter.py:2736+`) once `lxmessage.delivery_attempts >= MAX_PATHLESS_TRIES`, so on a flaky path peers can see multiple `path?` retransmits without intervening DATA — that matches BLE-trace observations.
 
-The timing constants governing the preamble and the retry loop are class-level on `LXMRouter` (`LXMF/LXMRouter.py:37-44` → `MAX_DELIVERY_ATTEMPTS =` in LXMF 1.3.1; verified by `tools/verify_path_request.py`):
+The timing constants governing the preamble and the retry loop are class-level on `LXMRouter` (`LXMF/LXMRouter.py:37-44` → `MAX_DELIVERY_ATTEMPTS =` in LXMF 1.3.2; verified by `tools/verify_path_request.py`):
 
 | Constant | Value | Role |
 |---|---|---|
@@ -2428,10 +2439,10 @@ A `path?` request itself is a regular DATA packet (verified by `tools/verify_pat
 > **unstamped** request on behalf of an older node substitutes the placeholder
 > `0xC1 0xFF || 0x00×14`, which never validates (`:4151-4152` → `bytes([RNS.Identity.EXTPAYLOADMARKER, 0xFF])+bytes(RNS.Identity.STAMPLENGTH)`).
 >
-> Receivers currently **validate but do not enforce** stamps: `Transport.STAMPS_ENFORCED = False`, so
-> unstamped and bad-stamp requests are still processed (§7.2.1). Upstream marks the 32-
-> and 48-byte forms `# TODO: Remove after transition`. Senders SHOULD emit the stamped
-> 64-byte form now. Verified by `tools/verify_path_request.py`, which captures the bytes
+> Since RNS 1.6.2 receivers **enforce** stamps by default (`Transport.STAMPS_ENFORCED = True`):
+> unstamped and bad-stamp requests are dropped silently, and only a valid stamped 64-byte
+> request is answered or forwarded (§7.2.1). Through 1.6.1 they were validated but still
+> processed. Senders SHOULD emit the stamped 64-byte form. Verified by `tools/verify_path_request.py`, which captures the bytes
 > `request_path` emits and checks the stamp independently of upstream's stamp code.
 
 ### 7.2 Responding to path requests
@@ -2470,12 +2481,12 @@ Before that parse reaches the handler, `Transport.preprocess_inbound` gates the 
 
 Any other length is a **protocol violation** against the receiving interface: `16` is "Tagless path request", `> 64` is "Excessive path request size", and everything else in between is "Invalid path request size" (`:2186-2187` → `pr_length != Transport.PR_STAMPED_LENGTH`). Through RNS 1.5.7 any length of 17 bytes or more was accepted, and a tag longer than 16 bytes was truncated. That truncation is now unreachable, because no accepted length carries a longer tag.
 
-Then, after the dedup check in §7.2.2, the stamp check runs (`RNS/Transport.py:2200-2230` → `if Transport.STAMPS_ENABLED:`). For a 64-byte request whose extension starts with `0xC1`, the stamp is validated against `receiving_interface.pr_cost` as described in §7.1. The second extension byte is a flag: `0x00` means the stamp is the requester's own, and `0xFF` marks a relay's never-valid placeholder for an unstamped request. A failed or missing stamp drops the request **only when `Transport.STAMPS_ENFORCED`** is set, which is not the default.
+Then, after the dedup check in §7.2.2, the stamp check runs (`RNS/Transport.py:2200-2230` → `if Transport.STAMPS_ENABLED:`). For a 64-byte request whose extension starts with `0xC1`, the stamp is validated against `receiving_interface.pr_cost` as described in §7.1. The second extension byte is a flag: `0x00` means the stamp is the requester's own, and `0xFF` marks a relay's never-valid placeholder for an unstamped request. A failed or missing stamp drops the request silently when `Transport.STAMPS_ENFORCED` is set (`:2229-2230` → `if Transport.STAMPS_ENFORCED: return None`). That is the default since RNS 1.6.2, and the config cannot turn it off (§4.7). Through 1.6.1 it was off by default, so such requests were still processed. The check is in `preprocess_inbound`, so it applies on leaf nodes as well as transport nodes.
 
 Observations that matter for interop:
 
 1. **Tagless requests are refused.** The tag is what makes the request unique enough to dedup. Without it, a relay would loop forever on retransmits of the same packet. Send a 16-byte random tag; it is the only tag length that fits the accepted sizes above.
-2. **Send the 64-byte stamped form.** Upstream 1.6.x accepts all three forms, but has marked the two unstamped ones for removal. Once `STAMPS_ENFORCED` is enabled, the 32- and 48-byte forms, and any 64-byte form whose stamp does not validate, will be dropped.
+2. **Send the 64-byte stamped form.** An RNS 1.6.2 node drops the 32- and 48-byte forms, and any 64-byte form whose stamp does not validate. It neither answers nor forwards them, so a requester that does not stamp cannot learn a path through or from a 1.6.2 node. The two unstamped lengths still pass the size check (no protocol violation) and are marked `# TODO: Only allow stamped size after transition`. RNS 1.6.0–1.6.1 accept all three forms.
 3. **`transport_id` is used only for loop detection.** It is compared against the path's next hop in §7.2.3 branch 2. A leaf sends an ephemeral value (§7.1), so do not use it to identify the requester.
 
 Verified by `tools/verify_path_request.py`, which feeds each size, and unstamped, bad-stamp and good-stamp requests with enforcement off and on, through upstream `Transport.inbound`.
@@ -2540,7 +2551,7 @@ Branch 1 is the only MUST for any node that wants to be reachable. Branches 2-4 
 
 #### 7.2.4 Path-response announce wire format
 
-When branch 1 fires, `Destination.announce(path_response=True, tag=tag, ...)` runs. The wire bytes are **identical to a regular announce (§4.1)** except the outer Reticulum packet's context byte is set to `PATH_RESPONSE = 0x0B` instead of `NONE = 0x00` (`RNS/Destination.py:369` → `if path_response:`):
+When branch 1 fires, `Destination.announce(path_response=True, tag=tag, ...)` runs. The wire bytes are **identical to a regular announce (§4.1)** except the outer Reticulum packet's context byte is set to `PATH_RESPONSE = 0x0B` instead of `NONE = 0x00` (`RNS/Destination.py:387` → `if path_response:`):
 
 ```python
 if path_response: announce_context = RNS.Packet.PATH_RESPONSE
@@ -2549,7 +2560,7 @@ else:             announce_context = RNS.Packet.NONE
 
 The body — public_key || name_hash || random_hash || [ratchet_pub] || signature || app_data — is built identically; the random_hash carries a fresh emission timestamp, the signature is computed over the same signed_data per §4.2. A receiver running the validation flow in §4.5 can't tell from the announce body that this is a response to a query rather than a periodic re-announce; only the context byte distinguishes them.
 
-A `tag` argument hands a previously-built path-response announce body back unchanged when the same tag is requested twice within `Destination.PR_TAG_WINDOW = 30s` (`RNS/Destination.py:310-328` → `stale_responses =`). In current RNS that branch is unreachable: `Transport.preprocess_inbound` drops a repeated `destination_hash || tag` at ingress (§7.2.2) before the request reaches `Destination.announce`, and upstream marks the branch as such (`RNS/Destination.py:320` → `# This code is currently not used, since Transport will block duplicate`). It is kept for future multi-path support, where it would let Transport recognise one emitted announce arriving over several paths.
+A `tag` argument hands a previously-built path-response announce body back unchanged when the same tag is requested twice within `Destination.PR_TAG_WINDOW = 30s` (`RNS/Destination.py:326-344` → `stale_responses =`). In current RNS that branch is unreachable: `Transport.preprocess_inbound` drops a repeated `destination_hash || tag` at ingress (§7.2.2) before the request reaches `Destination.announce`, and upstream marks the branch as such (`RNS/Destination.py:336` → `# This code is currently not used, since Transport will block duplicate`). It is kept for future multi-path support, where it would let Transport recognise one emitted announce arriving over several paths.
 
 #### 7.2.5 Timing: `PATH_REQUEST_GRACE` and roaming
 
@@ -2565,7 +2576,7 @@ The minimum path-request response logic for a non-transport leaf, in protocol te
 
 1. Receive a DATA packet with `dest_hash == 6b9f66014d9853faab220fba47d02761`.
 2. Drop unless `len(data)` is 32, 48 or 64 (§7.2.1). Parse `target_dest_hash = data[:16]`, then `tag_bytes = data[16:32]` for 32 bytes or `data[32:48]` for 48 and 64.
-3. A leaf MAY skip stamp validation. Upstream does not enforce stamps today (§7.2.1), and a leaf only answers requests for its own destinations, so the cost of answering is one announce.
+3. A leaf MAY skip stamp validation: it only answers requests for its own destinations, so the cost of answering is one announce. Upstream leaves do validate. Since RNS 1.6.2 an upstream leaf ignores unstamped requests (§7.2.1).
 4. Drop if `(target_dest_hash, tag_bytes)` already in the dedup table. **A leaf-appropriate cap is 128–256 entries with FIFO eviction**; the upstream `max_pr_tags = 16000` (§7.2.2) is sized for a transit node maintaining dedup across all destinations on the mesh, not a leaf that only sees requests for itself.
 5. If `target_dest_hash == our_destination_hash` for any of our registered destinations: emit a path-response announce (§7.2.4) on the receiving interface, with the request's tag passed through.
 6. Otherwise: do nothing — leaves can't fulfill path requests for destinations they don't OWN.
@@ -2586,7 +2597,7 @@ The actual replay-and-loop defence in upstream is keyed on **`random_hash`**, no
 
 #### 7.3.1 Rotation cadence
 
-Upstream `Destination.rotate_ratchets()` (`RNS/Destination.py:250-257` → `def rotate_ratchets(self):`) runs on every announce but is a no-op unless `RATCHET_INTERVAL = 30*60s` has elapsed since the last rotation:
+Upstream `Destination.rotate_ratchets()` (`RNS/Destination.py:252-259` → `def rotate_ratchets(self):`) runs on every announce but is a no-op unless `RATCHET_INTERVAL = 30*60s` has elapsed since the last rotation:
 
 ```python
 def rotate_ratchets(self):
@@ -2626,7 +2637,7 @@ Emitting `context_flag = 0` (no `ratchet_pub` field, body layout per §4.5 step 
 
 Senders cache the most recent ratchet they've seen for each destination. If you rotate your ratchet faster than relays propagate the announce, in-flight messages may arrive encrypted to your *previous* ratchet. To decrypt these, keep a ring of recent ratchet privkeys and try each in order during decrypt. The fallback to the long-term identity privkey is the ultimate safety net.
 
-Upstream's default ring size is **`Destination.RATCHET_COUNT = 512`** (`RNS/Destination.py:87` → `RATCHET_COUNT = 512` in RNS 1.6.1), with a minimum rotation interval of `RATCHET_INTERVAL = 30*60` seconds (line 90) and per-ratchet `RATCHET_EXPIRY = 60*60*24*30` seconds (`RNS/Identity.py:72` → `RATCHET_EXPIRY =`). A new ratchet is generated on each `rotate_ratchets()` call and prepended to the in-memory list; `_clean_ratchets` truncates back to `RATCHET_COUNT`. The 512 figure is generous and not a hard interop requirement — it's an in-memory bound on the inbound-decrypt try-list.
+Upstream's default ring size is **`Destination.RATCHET_COUNT = 512`** (`RNS/Destination.py:87` → `RATCHET_COUNT = 512` in RNS 1.6.2), with a minimum rotation interval of `RATCHET_INTERVAL = 30*60` seconds (line 90) and per-ratchet `RATCHET_EXPIRY = 60*60*24*30` seconds (`RNS/Identity.py:72` → `RATCHET_EXPIRY =`). A new ratchet is generated on each `rotate_ratchets()` call and prepended to the in-memory list; `_clean_ratchets` truncates back to `RATCHET_COUNT`. The 512 figure is generous and not a hard interop requirement — it's an in-memory bound on the inbound-decrypt try-list.
 
 A minimal client may keep just the current ratchet privkey, accepting that the brief window between rotation and announce-propagation will lose some messages. Mention the trade-off in your implementation notes.
 
@@ -3035,7 +3046,7 @@ LoRa devices without an RTC will populate the LXMF `timestamp` field with second
 
 Even after a successful initial announce, paths in the mesh expire within minutes. Without a 5–15 minute re-announce loop, the second message any peer tries to send you will fail because the relay's path table has aged out. (See also §7.5.)
 
-There is **no upstream-mandated default** — `RNS/Reticulum.py:1205` → `if discovery_announce_interval ==` uses `6*60*60` (6 h) for interface-level *discovery* announces and `RNS/Transport.py:371` → `mgmt_announce_interval =` uses `2*60*60` (2 h) for transport-management announces, but those are not the cadence end-user destinations announce at. Sideband emits roughly every 30 minutes; the upstream manual recommends 30–60 minutes for a desktop client. Practical guidance for application destinations:
+There is **no upstream-mandated default** — `RNS/Reticulum.py:1211` → `if discovery_announce_interval ==` uses `6*60*60` (6 h) for interface-level *discovery* announces and `RNS/Transport.py:371` → `mgmt_announce_interval =` uses `2*60*60` (2 h) for transport-management announces, but those are not the cadence end-user destinations announce at. Sideband emits roughly every 30 minutes; the upstream manual recommends 30–60 minutes for a desktop client. Practical guidance for application destinations:
 
 | Deployment | RECOMMENDED cadence |
 |---|---|
@@ -3105,7 +3116,7 @@ shape of failure:
 
 A **Resource** transfers a payload that exceeds the per-packet content limit of an established Reticulum Link. It is the only way to carry an LXMF body, NomadNet page, or file larger than ~360 bytes (`LINK_PACKET_MAX_CONTENT`) over a Link. Resource is built **on top of** an active Link — it relies on the Link's session key for encryption (§3.1 link-derived form) and on the Link's bidirectional DATA channel for control traffic.
 
-The complete reference is `RNS/Resource.py` (1376 lines in RNS 1.6.1); `RNS/Packet.py:74-79` → `RESOURCE_ADV = 0x02` defines the context constants. This section describes the wire-level invariants a clean-room implementation must respect; many implementation choices (window sizing heuristics, watchdog timers, EIFR computation) are private and listed only when their absence would cause an interop break.
+The complete reference is `RNS/Resource.py` (1376 lines in RNS 1.6.2); `RNS/Packet.py:74-79` → `RESOURCE_ADV = 0x02` defines the context constants. This section describes the wire-level invariants a clean-room implementation must respect; many implementation choices (window sizing heuristics, watchdog timers, EIFR computation) are private and listed only when their absence would cause an interop break.
 
 ### 10.1 When Resource runs
 
@@ -3204,7 +3215,7 @@ bit 6 : a — application flag (RNS ≥ 1.6)
 >
 > `HASHMAP_MAX_LEN` and `COLLISION_GUARD_SIZE` are evaluated once at import
 > (`RNS/Resource.py:1279-1281` → `OVERHEAD = 134`) from the **class-level** `RNS.Link.MDU`
-> (`RNS/Link.py:73` → `MDU = math.floor((RNS.Reticulum.MTU`; since RNS 1.6 written with `AES256_BLOCKSIZE`, which like `AES128_BLOCKSIZE` is 16, so the value is unchanged), which comes from `Reticulum.MTU` and never from any
+> (`RNS/Link.py:74` → `MDU = math.floor((RNS.Reticulum.MTU`; since RNS 1.6 written with `AES256_BLOCKSIZE`, which like `AES128_BLOCKSIZE` is 16, so the value is unchanged), which comes from `Reticulum.MTU` and never from any
 > link. They are identical on every link regardless of what was negotiated,
 > and implementations **MUST NOT** recompute them from a negotiated MTU.
 > §10.7 derives `segment_index = part_index // HASHMAP_MAX_LEN`, so two
@@ -3261,7 +3272,7 @@ The advertisement is sent once on `Resource.advertise()`; if no part requests ar
 > Since RNS 1.3.9 upstream also enforces a hard parse-time bound on
 > the advertisement itself: `ResourceAdvertisement.unpack` raises on
 > `t > Resource.MAX_EFFICIENT_SIZE * 3` (= 3 × (1 MiB − 1) =
-> 3,145,725 bytes; `RNS/Resource.py:1407` → `if adv.t > Resource.MAX_EFFICIENT_SIZE*3:`, `:117` → `MAX_EFFICIENT_SIZE =` in RNS 1.6.1), so
+> 3,145,725 bytes; `RNS/Resource.py:1407` → `if adv.t > Resource.MAX_EFFICIENT_SIZE*3:`, `:117` → `MAX_EFFICIENT_SIZE =` in RNS 1.6.2), so
 > the ADV is dropped before any allocation. A legitimate per-segment
 > `t` never reaches this bound, because senders split anything larger
 > than `MAX_EFFICIENT_SIZE` into separately-advertised segments.
@@ -3370,7 +3381,7 @@ Two interop traps:
 
 ### 10.7 RESOURCE_HMU — hashmap update
 
-When the sender receives a RESOURCE_REQ with `exhausted == 0xFF` and a `last_map_hash`, it locates the position of `last_map_hash` in its full hashmap, advances to the **next** `HASHMAP_MAX_LEN` window, and emits the hashmap continuation (`Resource.py:1062-1074` → `if wants_more_hashmap:` in RNS 1.6.1, which also takes this branch for an `exhausted == 0xFE` request, §10.5):
+When the sender receives a RESOURCE_REQ with `exhausted == 0xFF` and a `last_map_hash`, it locates the position of `last_map_hash` in its full hashmap, advances to the **next** `HASHMAP_MAX_LEN` window, and emits the hashmap continuation (`Resource.py:1062-1074` → `if wants_more_hashmap:` in RNS 1.6.2, which also takes this branch for an `exhausted == 0xFE` request, §10.5):
 
 ```
 body = resource_hash(32) || umsgpack.packb([segment_index(int), hashmap_segment_bytes])
@@ -3401,7 +3412,7 @@ If the part_index doesn't land on a `HASHMAP_MAX_LEN` boundary, the sender treat
 > the bundled part requests.
 >
 > In the RNS reference (`Resource.py::request_next` → `self.rtt_rxd_bytes_at_part_req`, `request()` — verified
-> against RNS 1.6.1, the current pin), the part-fulfilment loop runs
+> against RNS 1.6.2, the current pin), the part-fulfilment loop runs
 > for every REQ regardless of the flag, and the `if wants_more_hashmap:`
 > HMU branch runs afterward, in addition. The reference receiver
 > (`request_next`, `Resource.py:939-999` → `if self.very_slow_rate_rounds`) routinely produces this
@@ -3462,7 +3473,7 @@ The initiator's `validate_proof` (`Resource.py:801-846` → `def validate_proof(
 Either side can cancel; the body is just `resource_hash(32)`:
 
 - **`RESOURCE_ICL (0x06)`** — initiator cancel. Sent when the initiator decides to abort (e.g. the user kills the upload, the link MTU shrinks below the resource's pre-packed parts, the watchdog gives up after `MAX_RETRIES = 16`).
-- **`RESOURCE_RCL (0x07)`** — receiver reject / cancel. Sent on advertisement reject (`Resource.reject(adv_packet)`, `Resource.py:157-166` → `def reject(advertisement_packet):` in RNS 1.6.1, e.g. resource too large per app callback) and — since RNS 1.3.9 — on any receiver-side abort while the link is still active (`Resource.cancel()` receiver branch, `Resource.py:1136` → `cancel_packet = RNS.Packet(self.link, self.hash, context=RNS.Packet.RESOURCE_RCL)`). Before 1.3.9 only the reject path put RCL on the wire; a mid-transfer receiver abort was silent. Inbound RCL handling has existed on both sides throughout (`Link.py:1210` → `elif packet.context == RNS.Packet.RESOURCE_RCL:`).
+- **`RESOURCE_RCL (0x07)`** — receiver reject / cancel. Sent on advertisement reject (`Resource.reject(adv_packet)`, `Resource.py:157-166` → `def reject(advertisement_packet):` in RNS 1.6.2, e.g. resource too large per app callback) and — since RNS 1.3.9 — on any receiver-side abort while the link is still active (`Resource.cancel()` receiver branch, `Resource.py:1136` → `cancel_packet = RNS.Packet(self.link, self.hash, context=RNS.Packet.RESOURCE_RCL)`). Before 1.3.9 only the reject path put RCL on the wire; a mid-transfer receiver abort was silent. Inbound RCL handling has existed on both sides throughout (`Link.py:1243` → `elif packet.context == RNS.Packet.RESOURCE_RCL:`).
 
 Either form transitions the resource to `FAILED`, releases the parts, and notifies the link's resource-concluded callback.
 
@@ -3521,7 +3532,7 @@ Upstream's reassembly is correct only because the sequential-send rule above hap
 **3. Retention is an idle deadline, not a transfer deadline.** Reclamation is a periodic sweep of the resource directory:
 
 ```python
-# RNS/Reticulum.py:158, 1543-1549
+# RNS/Reticulum.py:158, 1549-1555
 RESOURCE_CACHE = 24*60*60
 ...
 mtime = os.path.getmtime(filepath)
@@ -3589,7 +3600,7 @@ This also means swapping in a new link session key mid-transfer would break decr
 | `RNS/Packet.py:72-79` → `NONE = 0x00 # Generic` | RESOURCE_* context constants |
 | `RNS/Reticulum.py:158-160` → `RESOURCE_CACHE =` | `RESOURCE_CACHE = 24 h`, `JOB_INTERVAL`, `CLEAN_INTERVAL = 15 min` |
 | `RNS/Reticulum.py:276, 359` → `Reticulum.resourcepath =` | `resourcepath = {configdir}/storage/resources` |
-| `RNS/Reticulum.py:1538-1554` → `def __clean_caches(self,` | `__clean_caches` — mtime-based sweep of partial resource assemblies |
+| `RNS/Reticulum.py:1544-1560` → `def __clean_caches(self,` | `__clean_caches` — mtime-based sweep of partial resource assemblies |
 
 ---
 
@@ -3714,7 +3725,7 @@ The `request_id` in element [0] of the response msgpack lets the initiator match
 
 #### File responses
 
-If the server's response generator returns a `(file_handle, metadata)` tuple, the response goes out as a Resource carrying the file's bytes with optional msgpack metadata in the Resource advertisement's `metadata` slot — `RNS/Link.py:924-934` → `file_handle = None`:
+If the server's response generator returns a `(file_handle, metadata)` tuple, the response goes out as a Resource carrying the file's bytes with optional msgpack metadata in the Resource advertisement's `metadata` slot — `RNS/Link.py:949-959` → `file_handle = None`:
 
 ```python
 if type(response) == tuple and isinstance(response[0], io.BufferedReader):
@@ -3753,7 +3764,7 @@ Registered via `Destination.register_request_handler(path, response_generator, a
 
 ### 11.5 RequestReceipt — initiator-side state machine
 
-`RNS/Link.py:1400-1587` → `class RequestReceipt():`. When `Link.request()` returns a `RequestReceipt`, the initiator can attach:
+`RNS/Link.py:1433-1620` → `class RequestReceipt():`. When `Link.request()` returns a `RequestReceipt`, the initiator can attach:
 
 - `response_callback(receipt)` — fires when the response has fully arrived (single packet OR resource concluded).
 - `failed_callback(receipt)` — fires on timeout or link teardown.
@@ -3766,7 +3777,7 @@ Default timeout is `link.rtt × link.traffic_timeout_factor + Resource.RESPONSE_
 <details>
 <summary>Click to expand — NomadNet-layer conventions on top of §11 (form data env vars, link target syntax, micron page headers, <code>/file/</code> downloads, ALLOW_LIST, partials). Skip if you're not implementing a NomadNet client; the §11 wire form is the protocol layer.</summary>
 
-NomadNet pages are served over this protocol with these conventions. Line citations in this section are against **NomadNet 1.5.1**, pinned in [`tools/requirements-docs.txt`](tools/requirements-docs.txt). That pin is deliberately kept out of the verifier environment: per [`agent.md`](agent.md) §0 NomadNet is not an admissible source for a normative claim, which is why this section is informational and why no `tools/` verifier asserts anything in it. The pin exists so these line citations have a reproducible baseline to be re-anchored against, nothing more. Source-of-truth for all of these is upstream `markqvist/NomadNet`: `nomadnet/Node.py` (server) and `nomadnet/ui/textui/Browser.py` (client).
+NomadNet pages are served over this protocol with these conventions. Line citations in this section are against **NomadNet 1.5.2**, pinned in [`tools/requirements-docs.txt`](tools/requirements-docs.txt). That pin is deliberately kept out of the verifier environment: per [`agent.md`](agent.md) §0 NomadNet is not an admissible source for a normative claim, which is why this section is informational and why no `tools/` verifier asserts anything in it. The pin exists so these line citations have a reproducible baseline to be re-anchored against, nothing more. Source-of-truth for all of these is upstream `markqvist/NomadNet`: `nomadnet/Node.py` (server) and `nomadnet/ui/textui/Browser.py` (client).
 
 #### 11.6.1 Paths and the `nomadnetwork.node` aspect
 
@@ -3964,7 +3975,7 @@ Pages are registered with one of three allow modes (`Destination.py:76-78` → `
 - `ALLOW_LIST` — caller's identity hash must appear in the `.allowed` file next to the requested path. Server checks `remote_identity.hash` against the list at request time (`Node.py::request_allowed` → `if hasattr(remote_identity, "hash") and remote_identity.hash in allowed_list:`). The check is a shared helper called by page, `/file/` and media requests alike (`Node.py::serve_file` → `if not self.request_allowed(file_path, remote_identity):`); through NomadNet 1.2.9 only `serve_page` performed it, so a `/file/` download ignored any `.allowed` file. A request whose path itself ends in `.allowed` is always refused (`Node.py::request_allowed` → `if file_path.lower().endswith(".allowed"): return False`), so the list cannot be fetched as a file.
 - `ALLOW_NONE` — registered handlers that exist but reject all requests (rare; debug only).
 
-For `ALLOW_LIST` the client MUST call `link.identify(identity)` immediately after the link transitions to ACTIVE and BEFORE issuing the REQUEST. This sends a `LINKIDENTIFY (context = 0xFB)` packet whose 128-byte payload is `public_key(64) || signature(64)`, with the signature computed over `link_id || public_key` — proving the long-term identity hash to the responder. The wire format is specified in §6.7.6. Without it, `remote_identity` is `None` server-side and every `ALLOW_LIST` page returns `DEFAULT_NOTALLOWED`. See `Browser.py:2030-2037` → `def link_established(self,` for the upstream call site:
+For `ALLOW_LIST` the client MUST call `link.identify(identity)` immediately after the link transitions to ACTIVE and BEFORE issuing the REQUEST. This sends a `LINKIDENTIFY (context = 0xFB)` packet whose 128-byte payload is `public_key(64) || signature(64)`, with the signature computed over `link_id || public_key` — proving the long-term identity hash to the responder. The wire format is specified in §6.7.6. Without it, `remote_identity` is `None` server-side and every `ALLOW_LIST` page returns `DEFAULT_NOTALLOWED`. See `Browser.py:2028-2035` → `def link_established(self,` for the upstream call site:
 
 ```python
 def link_established(self, link):
@@ -4016,7 +4027,7 @@ One `key=value` entry is reserved: `pid=<id>` names the placeholder so a `p:<id>
 | RRC room-name folding (`lower()`) | `Browser.py:612` → `room_norm = room.lower()`, used at `:621` → `channels._select_room(None,`, `:627` → `channels.confirm_new_hub_dialog(hub_hash,` |
 | RRC default hub destination name | `nomadnet/RRC.py:98` → `DEFAULT_DEST_NAME =`; split at `RRC.py:417` → `app_name, aspects`, enforced at `:426` → `if hub_dest.hash` |
 | Cross-node link routing | `Browser.py:450-502` → `# In-document anchor` |
-| Identify-on-connect | `Browser.py:2030-2037` → `def link_established(self,` |
+| Identify-on-connect | `Browser.py:2028-2035` → `def link_established(self,` |
 | Cache-TTL header `#!c=N` | `Browser.py:2100-2107` → `cache_time = Browser.DEFAULT_CACHE_TIME` |
 | Color headers `#!bg=` / `#!fg=` | `Browser.py::load_page` → `bgpos = self.markup.find("#!bg=")` |
 | `/file/...` download dispatch | `Browser.py:1577-1645, 2211-2265` → `def download_file(self,` + `Node.py:318-341` → `def serve_file(self,` |
@@ -4031,10 +4042,10 @@ None of these are wire-spec — they're caller conventions layered on top of §1
 
 | File | What |
 |---|---|
-| `RNS/Link.py:560-598` → `def request(self,` | `Link.request()` — initiator-side packing and dispatch by size |
-| `RNS/Link.py:892-944` → `def handle_request(self,` | `Link.handle_request()` — server-side path lookup + auth + response dispatch |
-| `RNS/Link.py:945-972` → `def handle_response(self,` | `Link.handle_response()` — initiator-side response correlation |
-| `RNS/Link.py:1400-1587` → `class RequestReceipt():` | `RequestReceipt` — callback machinery |
+| `RNS/Link.py:585-623` → `def request(self,` | `Link.request()` — initiator-side packing and dispatch by size |
+| `RNS/Link.py:917-969` → `def handle_request(self,` | `Link.handle_request()` — server-side path lookup + auth + response dispatch |
+| `RNS/Link.py:970-997` → `def handle_response(self,` | `Link.handle_response()` — initiator-side response correlation |
+| `RNS/Link.py:1433-1620` → `class RequestReceipt():` | `RequestReceipt` — callback machinery |
 | `RNS/Destination.py::register_request_handler` | Server-side handler registration |
 | `RNS/Destination.py:76-78` → `ALLOW_NONE = 0x00` | `ALLOW_NONE/ALLOW_LIST/ALLOW_ALL` constants |
 | `RNS/Packet.py:81-82` → `REQUEST = 0x09 #` | `REQUEST = 0x09`, `RESPONSE = 0x0A` context constants |
@@ -4382,12 +4393,12 @@ A `/list` request carries no data. The response is the node's **whole** `blackho
 
 #### 12.7.3 Subscribing
 
-`[reticulum] blackhole_sources` lists the **transport identity hashes** to subscribe to, as 32 hex characters each. `blackhole_update_interval` is in minutes, minimum 2; the default is 1 hour (`RNS/Discovery.py:908` → `UPDATE_INTERVAL = 1*60*60`). Starting 20 s after start, then every minute, `BlackholeUpdater` checks each source whose interval has elapsed. For each one it derives `rnstransport.info.blackhole` from the source's identity hash, waits for a path, opens a Link, and requests `/list` (`RNS/Discovery.py:975-981` → `destination_hash = RNS.Destination.hash_from_name_and_identity("rnstransport.info.blackhole", identity_hash)`). Because the destination is derived from the configured hash, the identity that answers *is* the source. That is the whole trust check.
+`[reticulum] blackhole_sources` lists the **transport identity hashes** to subscribe to, as 32 hex characters each. `blackhole_update_interval` is in minutes, minimum 2; the default is 1 hour (`RNS/Discovery.py:909` → `UPDATE_INTERVAL = 1*60*60`). Starting 20 s after start, then every minute, `BlackholeUpdater` checks each source whose interval has elapsed. For each one it derives `rnstransport.info.blackhole` from the source's identity hash, waits for a path, opens a Link, and requests `/list` (`RNS/Discovery.py:976-982` → `destination_hash = RNS.Destination.hash_from_name_and_identity("rnstransport.info.blackhole", identity_hash)`). Because the destination is derived from the configured hash, the identity that answers *is* the source. That is the whole trust check.
 
-On a dict response (`RNS/Discovery.py:928-955` → `def update_link_established(self, link):`) the subscriber:
+On a dict response (`RNS/Discovery.py:929-956` → `def update_link_established(self, link):`) the subscriber:
 
-1. **adds** each entry whose identity it does not already have, and never overwrites an existing one (`:943` → `if not identity_hash in RNS.Transport.blackholed_identities:`);
-2. writes the fetched list **verbatim** to `storage/blackhole/<source hex>` (`:952` → `sourcelistpath = os.path.join(RNS.Reticulum.blackholepath`).
+1. **adds** each entry whose identity it does not already have, and never overwrites an existing one (`:944` → `if not identity_hash in RNS.Transport.blackholed_identities:`);
+2. writes the fetched list **verbatim** to `storage/blackhole/<source hex>` (`:953` → `sourcelistpath = os.path.join(RNS.Reticulum.blackholepath`).
 
 At start-up `reload_blackhole` reads `storage/blackhole/` (`RNS/Transport.py:4770-4808` → `def reload_blackhole():`):
 
@@ -4424,7 +4435,7 @@ Only entries whose `source` is this node's own transport identity are persisted 
 >   still claiming `source` = A. A's next local change persists it, so the
 >   unblackhole is silently reversed for good.
 >
-> Both were reproduced end to end against RNS 1.6.1. Each test used separate
+> Both were reproduced end to end against RNS 1.6.2. Each test used separate
 > transport-node processes connected over TCP, with the unmodified
 > `BlackholeUpdater` fetching `/list` over a real Link. In each case the entry
 > was still enforced after a restart with no `blackhole_sources` and no
@@ -4438,7 +4449,8 @@ Only entries whose `source` is this node's own transport identity are persisted 
 > released wheel from 1.1.0 onward was checked for the three ingredients: the
 > verbatim merge in `update_link_established`, the `source` filter in
 > `persist_blackhole`, and the rewrite of `source` only in `reload_blackhole`.
-> All are present unchanged. The publisher reproduction was also run against
+> All are present unchanged, including in RNS 1.6.2 (2026-12-02), where the
+> verifier still reproduces both mechanisms. The publisher reproduction was also run against
 > a clean RNS 1.1.0 install, with the same outcome. Through RNS 1.4.2,
 > `validate_announce` has no `signal_blackholed` parameter and simply returns
 > `False` (§4.5 step 5).
@@ -4468,7 +4480,7 @@ Only entries whose `source` is this node's own transport identity are persisted 
 | `RNS/Interfaces/Interface.py:456-495` → `def process_announce_queue(self):` | per-interface `announce_queue` and `ANNOUNCE_CAP` enforcement |
 | `RNS/Transport.py:4722-4740` → `def blackhole_identity(identity_hash, until=None, reason=None):` | local blackhole entries (§12.7.1) |
 | `RNS/Transport.py:4842-4848` → `def blackhole_list_handler(` | `/list` response: the whole table (§12.7.2) |
-| `RNS/Discovery.py:905-990` → `class BlackholeUpdater():` | blackhole-list subscriber (§12.7.3) |
+| `RNS/Discovery.py:906-991` → `class BlackholeUpdater():` | blackhole-list subscriber (§12.7.3) |
 
 ---
 
@@ -4484,7 +4496,7 @@ Upstream RNS spawns the following persistent daemon threads at `Transport.start(
 |---|---|---|---|
 | **`Transport.jobloop`** | `RNS/Transport.py:548, 879-882` → `threading.Thread(target=Transport.jobloop,` | every `job_interval = 0.250s` | Runs `Transport.jobs()` — the catch-all maintenance pass: link state checks, announce-queue drain, stale-path eviction, hashlist cleanup, reverse-table cleanup, tunnels housekeeping. |
 | **`Transport.count_traffic_loop`** | `RNS/Transport.py:549, 766-872` → `threading.Thread(target=Transport.count_traffic_loop,` | every 1s | Snapshots per-interface RX/TX byte counters into rolling-window deques for bandwidth/airtime accounting. |
-| **`Link.__watchdog_job`** | `RNS/Link.py:800-870` → `def __watchdog_job(self):` | per-link, RTT-driven | One per active Link. Drives keepalive emission (initiator side), STALE→CLOSED transitions, and link-establishment timeouts. Sleeps `min(WATCHDOG_MAX_SLEEP=5s, RTT-derived)` between iterations. |
+| **`Link.__watchdog_job`** | `RNS/Link.py:825-895` → `def __watchdog_job(self):` | per-link, RTT-driven | One per active Link. Drives keepalive emission (initiator side), STALE→CLOSED transitions, and link-establishment timeouts. Sleeps `min(WATCHDOG_MAX_SLEEP=5s, RTT-derived)` between iterations. |
 | **`Resource.__watchdog_job`** | `RNS/Resource.py:577-683` → `def watchdog_job(self):` | per-resource | One per in-progress Resource. Detects retransmit timeouts, advertisement retries, and PRF-wait timeouts. |
 | **`AnnounceHandler` callbacks** | `RNS/Transport.py:2908-2936` → `if execute_callback:` | per inbound announce | Each accepted announce fires its registered handler **on a fresh daemon thread** — the dispatcher does not serialize. Two announces from the same destination back-to-back run two handler threads concurrently. Since RNS 1.6 the threads are queued and started by the next `Transport.jobs` pass (up to 0.25 s later), outside the announce-handler lock. |
 | **Per-interface RX threads** | `RNS/Interfaces/*Interface.py` | always | Each interface (TCP, KISS, RNode, AutoInterface) has its own blocking-read RX thread that calls `Transport.inbound(raw, self)` on each complete frame. |
@@ -4571,6 +4583,7 @@ What upstream **guarantees** to application-level callbacks:
 - **`Destination.set_packet_callback`** — fires once per inbound DATA, on the receive thread. **Synchronous.** A slow callback stalls subsequent inbound packet dispatch on the same interface.
 - **`Link.set_link_established_callback`** — fires once when a link transitions PENDING → ACTIVE. On the receive thread.
 - **`Link.set_link_closed_callback`** — fires once when a link transitions to CLOSED, regardless of cause (timeout, peer close, local teardown). On the watchdog thread or the receive thread depending on which path triggered the close.
+- **`Link.set_packet_callback`** — fires once per inbound link DATA packet, **off** the receive thread. Through RNS 1.6.1 each packet got a fresh daemon thread, so callbacks could run concurrently and out of order. Since RNS 1.6.2 each link has one callback thread that drains a queue, so callbacks run **one at a time, in arrival order** (`RNS/Link.py:420` → `def __callback_loop(self):`). The queue holds `PACKET_MAX_PENDING = 2048` packets (`:149` → `PACKET_MAX_PENDING  = 2048`). When a slow callback lets it fill, each new packet pushes out the **oldest** queued one, counted in `link.inbound_dropped` (`:1078-1080` → `self.inbound_dropped += 1`). Under `PROVE_ALL` the dropped packet was proved when it was queued, so its sender sees it as delivered.
 - **`PacketReceipt.set_delivery_callback`** — fires once when a PROOF arrives matching this receipt. On the receive thread.
 - **`AnnounceHandler.received_announce`** — fires once per accepted announce, **on a fresh daemon thread**. This is the only callback that's NOT on the receive thread (`RNS/Transport.py:2908-2936` → `if execute_callback:`). Since RNS 1.6 the thread is started from `Transport.jobs`, not from the dispatcher (`:1471-1473` → `# Launch deferred callbacks`).
 - **`Resource.callback`** — fires once on resource conclude, on the assembly thread.
@@ -4608,9 +4621,9 @@ A client running on a constrained device (less RAM, slower CPU) can scale all of
 | `RNS/Transport.py:879-882` → `def jobloop():` | `jobloop` — the periodic driver |
 | `RNS/Transport.py:660+` | `jobs()` body (held under `jobs_lock`) |
 | `RNS/Transport.py:2908-2936` → `if execute_callback:` | announce-handler dispatch (fresh thread per callback) |
-| `RNS/Link.py:800-869` → `def __watchdog_job(self):` | per-link `__watchdog_job` |
+| `RNS/Link.py:825-894` → `def __watchdog_job(self):` | per-link `__watchdog_job` |
 | `RNS/Resource.py:577-683` → `def watchdog_job(self):` | per-resource `__watchdog_job` |
-| `RNS/Resource.py:533-555` → `def ensure_link(self):` | one-shot `__advertise_job` |
+| `RNS/Resource.py:533-554` → `def ensure_link(self):` | one-shot `__advertise_job` |
 | `RNS/Interfaces/*Interface.py` | per-interface RX thread |
 
 ---
@@ -4688,7 +4701,7 @@ A client running on a constrained device (less RAM, slower CPU) can scale all of
 | Symptom | Likely cause | Fix / verifier |
 |---|---|---|
 | Messages from clockless devices appear at January 1, 1970 | §9.6 — substitute. Treat any timestamp before `1577836800` (2020-01-01) as "no clock"; substitute local receive time | §9.6 |
-| Modern Sideband marks my messages as spam / drops them | §5.7 — recipient requires a stamp (announced via `stamp_cost` in app_data) and your client doesn't compute one. PoW is 3000-round HKDF over `message_id`, target_cost leading zero bits | §5.7 |
+| Modern Sideband marks my messages as spam / drops them | §5.7 — recipient requires a stamp (announced via `stamp_cost` in app_data) and your client doesn't compute one. PoW is SHA-256 over `message_id` (no expansion since LXMF 1.3.2; the legacy 3000-round HKDF form is still accepted), target_cost leading zero bits | §5.7 |
 | Display name disappears after a re-announce | §9.4 — wrong name-priority order. Use `extracted ?? existing ?? known_label ?? ""`, NOT `extracted ?? known_label ?? existing ?? ""` | §9.4 |
 | Propagation node accepts messages but my client never retrieves them | §5.8.3 — `/get` request needs the link to be `identify()`-d first; otherwise it returns `ERROR_NO_IDENTITY` | `flows/receive-propagated-lxmf.md` |
 | Custom propagation node implementation rejects all client `/offer` requests | §5.8.5 — element [5] of the propagation announce app_data is a 3-element list `[stamp_cost, stamp_cost_flexibility, peering_cost]`, NOT a single integer (and since LXMF 1.3 element [7] carries the fractional values; a parser demanding exactly 7 elements rejects every LXMF 1.3 node) | §5.8.5 |
@@ -4749,7 +4762,7 @@ Transit relays read `random_hash[5:10]` as a unix-seconds value and use it for p
 1. **Monotonic across announces from the same destination.** A new announce should have a higher timestamp than older ones from the same destination, or relays will reject it as "older than what we have cached" in the equal-or-greater-hop branch.
 2. **Comparable to other peers' timestamps.** If all your announces always look like "year 1970" (boot-relative seconds presented as unix), you'll consistently lose path-replay comparisons against peers with real wall time. That's actually fine — your announces just won't replace cached entries from real-time peers — but the inverse case is the failure §9.10 describes: random `random_hash[5:10]` looks "far future" and freezes the path table.
 
-**Do not apply a freshness window on receive.** Since RNS 1.6 upstream takes the timestamp at the start of `Destination._announce`, *before* it waits for the destination stamp (§4.7) (`RNS/Destination.py:333` → `random_hash = RNS.Identity.get_random_hash()[0:5]+int(time.time()).to_bytes(5, "big")`, then `:349` → `if not self._await_stamp():`). On a destination's first announce, the proof-of-work to `DESTINATION_VALUE = 25.0` (§4.7) can take minutes, so a perfectly valid announce can arrive carrying a timestamp that old. Upstream uses the value only to *order* announces (§4.5 step 6.3), never to reject stale ones. A receiver that drops announces whose timestamp is more than a few seconds or minutes behind its own clock will drop fresh destinations' first announces. `tools/verify_announce_roundtrip.py` brackets the build time rather than comparing against "now" for this reason.
+**Do not apply a freshness window on receive.** Since RNS 1.6 upstream takes the timestamp at the start of `Destination._announce`, *before* it waits for the destination stamp (§4.7) (`RNS/Destination.py:349-350` → `random_hash = RNS.Identity.get_random_hash()[0:5]+announce_timebase.to_bytes(5, "big")`, then `:367` → `if not self._await_stamp():`). On a destination's first announce, the proof-of-work to `DESTINATION_VALUE = 25.0` (§4.7) can take minutes, so a perfectly valid announce can arrive carrying a timestamp that old. Upstream uses the value only to *order* announces (§4.5 step 6.3), never to reject stale ones. A receiver that drops announces whose timestamp is more than a few seconds or minutes behind its own clock will drop fresh destinations' first announces. `tools/verify_announce_roundtrip.py` brackets the build time rather than comparing against "now" for this reason.
 
 **No-RTC strategy:** emit boot-relative seconds. You'll always look stale to wall-time peers (their announces win in path-replace decisions, which is correct because their data is fresher), and you'll get monotonic-from-boot ordering between your own announces (correct).
 
@@ -4818,7 +4831,7 @@ Embedded clean-room implementations need to know up front which data structures 
 | Structure | Cap | Where | Notes |
 |---|---|---|---|
 | `Transport.path_table` | (unbounded — count grows with mesh size) | §12.4 | Grows with the number of distinct destinations the node has heard about. Bounded by TTL eviction (§12.4.1): `AP_PATH_TIME` (1 day), `ROAMING_PATH_TIME` (6 h), `PATH_TIMEOUT` (1 week). Since RNS 1.6 never-used paths are also evicted after `unused_path_linger` (12 min on a leaf, 1.75 h on a transport node), and culled to a pool target of 512–1536 entries (§12.4.2). On a tiny LoRa mesh this is dozens of entries; on a global Reticulum mesh routed through a TCP backbone it can be thousands. |
-| `path_table[dest][IDX_PT_RANDBLOBS]` (per-destination random_blob history) | `Transport.MAX_RANDOM_BLOBS = 64` (RNS 1.6.1) | §4.5 step 6.3, §12.3.2 | Sliding window. Caps memory growth from one destination's announce stream. |
+| `path_table[dest][IDX_PT_RANDBLOBS]` (per-destination random_blob history) | `Transport.MAX_RANDOM_BLOBS = 64` (RNS 1.6.2) | §4.5 step 6.3, §12.3.2 | Sliding window. Caps memory growth from one destination's announce stream. |
 | `Transport.announce_table` | (unbounded — populated only for in-flight announces awaiting rebroadcast) | §12.3 | Drains via `Transport.jobs` retransmit timer: at most `PATHFINDER_R + 1 = 2` emissions each, fewer if neighbours are heard rebroadcasting it. Effective cap: number of announces seen × time. |
 | `Transport.discovery_pr_tags` | `Transport.max_pr_tags = 16000` | §7.2.2 | Path-request dedup table, two generations: rotated wholesale by `Transport.jobs` when full. |
 | `Transport.pr_stamp_cache` | `Transport.pr_stamp_cache_max = 256` | §7.1 | RNS ≥ 1.6.0. Generated path-request stamps, keyed on `dest_hash \|\| tag`; oldest evicted first. |
@@ -4885,7 +4898,7 @@ Embedded clean-room implementations need to know up front which data structures 
 | `LXMRouter.propagation_entries` | (operator-bounded — propagation node only) | §5.8 |
 | `LXMRouter.peers` | (operator-bounded — propagation node only) | §5.8 |
 
-Since LXMF 1.3 the first three live in an SQLite store, `<storagepath>/lxmf/state.db` (`LXMF/LXMRouter.py:155` → `self.store = LXMFStore(self.storagepath+"/state.db")`), not in in-memory dicts. The legacy files are imported once, and the dicts remain only as a fallback if the store cannot be opened. Expiry is time-based and culled in bounded batches each maintenance tick: delivered and processed transient IDs after `6 × MESSAGE_EXPIRY` (180 days) (`:1129` → `cutoff = now-LXMRouter.MESSAGE_EXPIRY*6.0`), outbound stamp costs after `STAMP_COST_EXPIRY` (45 days), and tickets at their expiry (inbound ones after a grace period). None of this is visible on the wire.
+Since LXMF 1.3 the first three live in an SQLite store, `<storagepath>/lxmf/state.db` (`LXMF/LXMRouter.py:155` → `self.store = LXMFStore(self.storagepath+"/state.db")`), not in in-memory dicts. The legacy files are imported once, and the dicts remain only as a fallback if the store cannot be opened. Expiry is time-based and culled in bounded batches each maintenance tick: delivered and processed transient IDs after `6 × MESSAGE_EXPIRY` (180 days) (`:1131` → `cutoff = now-LXMRouter.MESSAGE_EXPIRY*6.0`), outbound stamp costs after `STAMP_COST_EXPIRY` (45 days), and tickets at their expiry (inbound ones after a grace period). None of this is visible on the wire.
 
 ### 16.8 Channel state caps
 

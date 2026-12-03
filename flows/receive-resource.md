@@ -1,6 +1,6 @@
 # Flow: receive a Resource (large body) over a Link
 
-The inverse of [`send-resource.md`](send-resource.md). What happens chronologically on the receiver when an inbound Resource transfer arrives. Pinned against **RNS 1.6.1**; see [`../SPEC.md`](../SPEC.md) §10 for the wire bytes.
+The inverse of [`send-resource.md`](send-resource.md). What happens chronologically on the receiver when an inbound Resource transfer arrives. Pinned against **RNS 1.6.2**; see [`../SPEC.md`](../SPEC.md) §10 for the wire bytes.
 
 ---
 
@@ -15,7 +15,7 @@ The inverse of [`send-resource.md`](send-resource.md). What happens chronologica
 
 ### 1. RESOURCE_ADV arrives
 
-Inbound Link DATA packet with `context = RESOURCE_ADV (0x02)`. `Link.__receive` at `RNS/Link.py:1120-1190` → `elif packet.context == RNS.Packet.RESOURCE_ADV:` decrypts it and runs `RNS.ResourceAdvertisement.unpack` against the plaintext to extract the msgpack dict (§10.4).
+Inbound Link DATA packet with `context = RESOURCE_ADV (0x02)`. `Link.__receive` at `RNS/Link.py:1153-1223` → `elif packet.context == RNS.Packet.RESOURCE_ADV:` decrypts it and runs `RNS.ResourceAdvertisement.unpack` against the plaintext to extract the msgpack dict (§10.4).
 
 ### 2. Resource accept / reject decision
 
@@ -77,7 +77,7 @@ If `segment_index < total_segments`, the sender prepares and sends the next RESO
 
 ### 9. Cancellation paths
 
-`RESOURCE_ICL` (sender cancel) → receiver pops the matching incoming Resource and discards accumulated parts (`Link.py:1201-1209` → `elif packet.context == RNS.Packet.RESOURCE_ICL:`).
+`RESOURCE_ICL` (sender cancel) → receiver pops the matching incoming Resource and discards accumulated parts (`Link.py:1234-1242` → `elif packet.context == RNS.Packet.RESOURCE_ICL:`).
 `RESOURCE_RCL` (sender hears the receiver rejected) → already handled receiver-side at step 2.
 
 ---

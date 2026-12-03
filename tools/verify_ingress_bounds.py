@@ -101,8 +101,8 @@ class StubInterface:
         self.rxb = 0
         self.frxb = 0
         # RNS >= 1.6: validate_announce reads the interface's required
-        # announce stamp value. Stamps are not enforced by default, so the
-        # value only matters to the (unenforced) stamp check.
+        # announce stamp value. Since 1.6.2 stamps are enforced, so this must
+        # match the (lowered) value main() stamps with.
         self.destination_cost = getattr(Transport, "DESTINATION_COST", None)
 
     def should_ingress_limit(self):
@@ -326,11 +326,13 @@ def verify_announce_ingress_bound(dest):
 def main():
     reticulum = init_minimal_rns()
     # RNS >= 1.6 attaches a proof-of-work stamp to every emitted announce by
-    # default (cost 25, tens of seconds of CPU). The bounds under test are
-    # about frame size, and the stamp is part of app_data either way, so turn
-    # stamping off to keep this verifier fast.
-    if hasattr(Transport, "STAMP_DESTINATIONS"):
-        Transport.STAMP_DESTINATIONS = False
+    # default (cost 25, tens of seconds of CPU), and since 1.6.2 receivers
+    # enforce one. The bounds under test are about frame size, and the 18-byte
+    # trailer is the same size at any cost, so stamp at a low cost and accept
+    # that cost: fast, and the announces still pass the enforced check.
+    if hasattr(Transport, "DESTINATION_VALUE"):
+        Transport.DESTINATION_VALUE = 6.0
+        Transport.DESTINATION_COST = 6.0
     print(f"Running against RNS {RNS.__version__}")
 
     verify_zero_length_data()

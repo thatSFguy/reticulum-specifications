@@ -2,7 +2,7 @@
 
 What happens chronologically when one node wants to reach another whose path is missing from `Transport.path_table`. This flow drives the well-known `rnstransport.path.request` destination (dest_hash `6b9f66014d9853faab220fba47d02761`, see [`../SPEC.md`](../SPEC.md) §1.2 and §7.1) and the path-response announce that returns along the reverse path.
 
-Pinned against **RNS 1.6.1**.
+Pinned against **RNS 1.6.2**.
 
 Out of scope: the LXMF outbound retry that gates this flow (`flows/send-opportunistic-lxmf.md` step 4); the periodic `Transport.jobs` cycle that ages out stale paths; transport-mode rebroadcast of a known path on behalf of a remote requester (Tier 3 spec gap, see `../todo.md`).
 
@@ -53,7 +53,7 @@ Two things changed in RNS 1.6.0 (SPEC.md §7.1). A leaf now sends a `transport_i
 
 The well-known dest hash `6b9f66014d9853faab220fba47d02761` is computed as `SHA256(SHA256("rnstransport.path.request")[:10])[:16]` per [`../SPEC.md`](../SPEC.md) §1.2 (the `identity=None` branch of `Destination.hash`). It is the same on every node — no per-node uniqueness — because the destination is `PLAIN` with no identity attached.
 
-The packet is `DATA` (not ANNOUNCE), `BROADCAST` transport, `HEADER_1`, and `context = NONE`. The body is **unencrypted** because the outer destination is `PLAIN` — `Packet.pack` falls through to `self.destination.encrypt(self.data)` at `RNS/Packet.py::pack` → `self.ciphertext = self.destination.encrypt(self.data)`, and `Destination.encrypt` returns `plaintext` unchanged for `Destination.PLAIN` (`RNS/Destination.py:690-691` → `raise TypeError("Only the`).
+The packet is `DATA` (not ANNOUNCE), `BROADCAST` transport, `HEADER_1`, and `context = NONE`. The body is **unencrypted** because the outer destination is `PLAIN` — `Packet.pack` falls through to `self.destination.encrypt(self.data)` at `RNS/Packet.py::pack` → `self.ciphertext = self.destination.encrypt(self.data)`, and `Destination.encrypt` returns `plaintext` unchanged for `Destination.PLAIN` (`RNS/Destination.py:708-709` → `raise TypeError("Only the`).
 
 Initiator records `Transport.path_requests[destination_hash] = time.time()`, held for `PATH_REQUEST_GATE_TIMEOUT = 45s` (`120s` through RNS 1.4.2). Transport's own automatic path requests are spaced at least `PATH_REQUEST_MI = 20s` apart (`RNS/Transport.py:181` → `PATH_REQUEST_MI             = 20`).
 
@@ -89,7 +89,7 @@ len 48:  data[0:16] destination_hash | data[16:32] transport_id | data[32:48] ta
 len 32:  data[0:16] destination_hash | data[16:32] tag                      (pre-1.6.0 leaf)
 ```
 
-Any other length is refused as a protocol violation. Then `unique_tag = destination_hash || tag` is checked against `discovery_pr_tags` to dedup (see §7.2.2; `RNS/Transport.py::preprocess_inbound` → `if not unique_tag in Transport.discovery_pr_tags`). Last comes the stamp check, which is not enforced by default. The handler (`RNS/Transport.py:3964-3984` → `def path_request_handler(data, packet)`) re-parses the same way and passes `(destination_hash, transport_id, tag, ext_payload)` on to `path_request`. Duplicate requests are silently ignored without further processing — important because the broadcast in step 2 will reach the same relay via multiple interfaces in a meshy topology.
+Any other length is refused as a protocol violation. Then `unique_tag = destination_hash || tag` is checked against `discovery_pr_tags` to dedup (see §7.2.2; `RNS/Transport.py::preprocess_inbound` → `if not unique_tag in Transport.discovery_pr_tags`). Last comes the stamp check. Since RNS 1.6.2 it is enforced by default, so a request without a valid stamp is dropped here, silently (through 1.6.1 it was not enforced). The handler (`RNS/Transport.py:3964-3984` → `def path_request_handler(data, packet)`) re-parses the same way and passes `(destination_hash, transport_id, tag, ext_payload)` on to `path_request`. Duplicate requests are silently ignored without further processing — important because the broadcast in step 2 will reach the same relay via multiple interfaces in a meshy topology.
 
 ### 5. Each peer: dispatch in `Transport.path_request`
 
@@ -105,7 +105,7 @@ For a leaf client only Branches 1 and 5 matter. Branches 2-4 are transport-node 
 
 ### 6. Responder: `Destination.announce(path_response=True, tag=tag, ...)`
 
-`RNS/Destination.py:286-379` → `def announce(self`. Builds an announce packet identical in body to a regular periodic announce (see `flows/receive-announce.md` for the validation side and [`../SPEC.md`](../SPEC.md) §4.1 for the body bytes), with two distinctions:
+`RNS/Destination.py:288-397` → `def announce(self`. Builds an announce packet identical in body to a regular periodic announce (see `flows/receive-announce.md` for the validation side and [`../SPEC.md`](../SPEC.md) §4.1 for the body bytes), with two distinctions:
 
 1. **Outer packet context = `PATH_RESPONSE (0x0B)`** instead of `NONE (0x00)`:
    ```python
@@ -114,7 +114,7 @@ For a leaf client only Branches 1 and 5 matter. Branches 2-4 are transport-node 
    ```
    This is the only wire-byte difference between a path response and a regular re-announce.
 
-2. **`tag` parameter caches the body for `PR_TAG_WINDOW = 30s`** (`Destination.py:310-329` → `announce_data = self.path_responses[tag][1]`). A repeat of the same tag within the window would get the **same announce bytes** back — same `random_hash`, same `signature`. In current RNS that branch is never reached: Transport drops a repeated tag in its own dedup (step 4) before it gets to the destination, and upstream says so at the branch (`Destination.py:320` → `# This code is currently not used, since Transport will block duplicate`). The cache is there for future multi-path support; an implementation can omit it (see [`../SPEC.md`](../SPEC.md) §7.2.4 and §7.2.6).
+2. **`tag` parameter caches the body for `PR_TAG_WINDOW = 30s`** (`Destination.py:326-345` → `announce_data = self.path_responses[tag][1]`). A repeat of the same tag within the window would get the **same announce bytes** back — same `random_hash`, same `signature`. In current RNS that branch is never reached: Transport drops a repeated tag in its own dedup (step 4) before it gets to the destination, and upstream says so at the branch (`Destination.py:336` → `# This code is currently not used, since Transport will block duplicate`). The cache is there for future multi-path support; an implementation can omit it (see [`../SPEC.md`](../SPEC.md) §7.2.4 and §7.2.6).
 
 The path-response announce is sent on `attached_interface` only (the interface the request arrived on), not broadcast on all interfaces — so the response travels back along the same path the request came in on.
 
@@ -143,7 +143,7 @@ When the path-response announce arrives back at the initiator, `validate_announc
 
 If no response arrives within `Transport.PATH_REQUEST_TIMEOUT = 15s` (`RNS/Transport.py:177` → `PATH_REQUEST_TIMEOUT        = 15`), the `discovery_path_requests` entry on transit relays is aged out by the `Transport.jobs` cycle (`RNS/Transport.py:1257-1266` → `# Cull the pending discovery path requests table`). The originating LXM stays in `pending_outbound`; on the next retry tick after `LXMRouter.PATH_REQUEST_WAIT`, `LXMRouter.process_outbound` checks `has_path()` again, finds it still False, and re-issues `request_path`. This continues up to `LXMRouter.MAX_DELIVERY_ATTEMPTS` (typically 5) before the message is marked failed.
 
-The full outer retry behaviour (drop_path then re-request, the `MAX_PATHLESS_TRIES + 1` rediscovery branch at `LXMRouter.py:3108-3154` → `if lxmessage.method == LXMessage.OPPORTUNISTIC:`) is documented in `flows/send-opportunistic-lxmf.md` step 12.
+The full outer retry behaviour (drop_path then re-request, the `MAX_PATHLESS_TRIES + 1` rediscovery branch at `LXMRouter.py:3110-3156` → `if lxmessage.method == LXMessage.OPPORTUNISTIC:`) is documented in `flows/send-opportunistic-lxmf.md` step 12.
 
 ---
 

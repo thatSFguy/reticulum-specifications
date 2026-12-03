@@ -2,7 +2,7 @@
 
 What happens chronologically when an app calls `LXMRouter.handle_outbound(lxm)` for an `LXMessage` whose `desired_method == DIRECT` (or whose payload exceeds the opportunistic single-packet content limit and is downgraded from `OPPORTUNISTIC` to `DIRECT` at pack time). The `DIRECT` method runs the LXMF body over an established Reticulum Link rather than a single Reticulum DATA packet.
 
-Pinned against **RNS 1.6.1 / LXMF 1.3.1**. Line numbers below are from those versions.
+Pinned against **RNS 1.6.2 / LXMF 1.3.2**. Line numbers below are from those versions.
 
 Out of scope: opportunistic delivery (see [`send-opportunistic-lxmf.md`](send-opportunistic-lxmf.md)), propagation-node delivery (`PROPAGATED`), and paper messages (`PAPER`).
 
@@ -30,7 +30,7 @@ Same as steps 1-2 of `send-opportunistic-lxmf.md`. `LXMessage.pack()` builds the
 
 ### 2. `process_outbound` enters the DIRECT branch
 
-`LXMF/LXMRouter.py:3073-3087` → `if lxmessage.method == LXMessage.DIRECT and delivery_destination_hash in self.direct_links:`. Logic for an `LXMessage` whose `method == DIRECT`:
+`LXMF/LXMRouter.py:3075-3089` → `if lxmessage.method == LXMessage.DIRECT and delivery_destination_hash in self.direct_links:`. Logic for an `LXMessage` whose `method == DIRECT`:
 
 ```python
 delivery_destination_hash = lxmessage.get_destination().hash
@@ -63,13 +63,13 @@ Setting `process_outbound` itself as the link's established-callback is the tric
 
 ### 3. `RNS.Link(destination)` builds and sends a LINKREQUEST
 
-`RNS/Link.py:240-337` → `def __init__(self, destination=None, established_callback=None`. The `Link` constructor on the **initiator** side generates a fresh ephemeral X25519 + Ed25519 keypair (`pub_bytes` and `sig_pub_bytes`). Since RNS 1.6 it then hands off to `Link.__initiate`, which constructs the LINKREQUEST body (`RNS/Link.py:396-412` → `signalling_bytes = Link.signalling_bytes(nh_hw_mtu,`). If the destination announced a link cost (SPEC §4.7), the X25519 key is instead searched for as a stamped key (SPEC §6.1.1). In that case `__initiate` runs on a background thread and the LINKREQUEST goes out only once the key is found, so the constructor returns before anything has been sent:
+`RNS/Link.py:243-345` → `def __init__(self, destination=None, established_callback=None`. The `Link` constructor on the **initiator** side generates a fresh ephemeral X25519 + Ed25519 keypair (`pub_bytes` and `sig_pub_bytes`). Since RNS 1.6 it then hands off to `Link.__initiate`, which constructs the LINKREQUEST body (`RNS/Link.py:404-437` → `signalling_bytes = Link.signalling_bytes(nh_hw_mtu,`). If the destination announced a link cost (SPEC §4.7), the X25519 key is instead searched for as a stamped key (SPEC §6.1.1). In that case `__initiate` runs on a background thread and the LINKREQUEST goes out only once the key is found, so the constructor returns before anything has been sent:
 
 ```
 request_data = initiator_X25519_pub(32) || initiator_Ed25519_pub(32) || [signalling(3)]
 ```
 
-Both initiator-side keys are **fresh-ephemeral**, used only for this link. The optional 3-byte `signalling` field, present iff `Reticulum.link_mtu_discovery()` returns true and the next-hop interface advertises an HW MTU, encodes the path-MTU and link-mode hints (SPEC.md §6.1; encode/decode helpers at `RNS/Link.py:149-153` → `def signalling_bytes(mtu, mode)`).
+Both initiator-side keys are **fresh-ephemeral**, used only for this link. The optional 3-byte `signalling` field, present iff `Reticulum.link_mtu_discovery()` returns true and the next-hop interface advertises an HW MTU, encodes the path-MTU and link-mode hints (SPEC.md §6.1; encode/decode helpers at `RNS/Link.py:152-156` → `def signalling_bytes(mtu, mode)`).
 
 ```python
 self.packet = RNS.Packet(destination, self.request_data, packet_type=RNS.Packet.LINKREQUEST)
@@ -88,27 +88,27 @@ The LINKREQUEST then goes through the same `Transport.outbound` path as any othe
 
 ### 4. Wait for LRPROOF; verify; complete handshake
 
-The initiator's link sits in `Link.PENDING` while it waits for the responder's LRPROOF. The responder's side of this exchange (entering `Destination.receive` with `packet_type == LINKREQUEST` → `incoming_link_request` → `Link.validate_request` → `Link.handshake` → `Link.prove`, all at `RNS/Link.py:187-237` → `def validate_request(owner, data, packet)`, and `:434-461` → `def handshake(self):`) is its own flow document; this flow describes only what the initiator sees.
+The initiator's link sits in `Link.PENDING` while it waits for the responder's LRPROOF. The responder's side of this exchange (entering `Destination.receive` with `packet_type == LINKREQUEST` → `incoming_link_request` → `Link.validate_request` → `Link.handshake` → `Link.prove`, all at `RNS/Link.py:190-240` → `def validate_request(owner, data, packet)`, and `:459-486` → `def handshake(self):`) is its own flow document; this flow describes only what the initiator sees.
 
-The LRPROOF arrives back at `Transport.inbound` with `packet_type = PROOF`, `context = LRPROOF (0xff)`, `dest_hash = link_id`. `Transport.inbound` looks up the link by its `link_id` and dispatches to `Link.validate_proof` (`RNS/Link.py:477-538` → `def validate_proof(self, packet)`). For an initiator with link still in `PENDING`:
+The LRPROOF arrives back at `Transport.inbound` with `packet_type = PROOF`, `context = LRPROOF (0xff)`, `dest_hash = link_id`. `Transport.inbound` looks up the link by its `link_id` and dispatches to `Link.validate_proof` (`RNS/Link.py:502-563` → `def validate_proof(self, packet)`). For an initiator with link still in `PENDING`:
 
 ```
 proof_data layout (RNS/Link.py:371):
    signature(64) || responder_X25519_pub(32) || [signalling(3)]
 ```
 
-Validation (`RNS/Link.py:497-508` → `self.establishment_cost += len(packet.raw)`):
+Validation (`RNS/Link.py:522-533` → `self.establishment_cost += len(packet.raw)`):
 
 1. Parse `signature = packet.data[:64]`, `peer_pub_bytes = packet.data[64:96]`.
 2. Read the responder's long-term Ed25519 public key from the `Destination.identity` we already had cached (from a prior announce — line 412: `self.destination.identity.get_public_key()[ECPUBSIZE//2:ECPUBSIZE]`). The Ed25519 pub is **not** sent in the LRPROOF body; it must be known locally already.
 3. Derive `signed_data = link_id || responder_X25519_pub || responder_long_term_Ed25519_pub || [signalling]` (line 417).
 4. Verify the Ed25519 signature against `signed_data` using the responder's long-term Ed25519 pub.
-5. On success: `link.handshake()` runs (`RNS/Link.py:434-449` → `def handshake(self)`) — ECDH with the responder's fresh X25519 pub, then HKDF over the shared secret with `salt = link_id`, derives `signing_key(32) || encrypt_key(32)` per SPEC.md §6.4. Link state transitions to `Link.ACTIVE`.
+5. On success: `link.handshake()` runs (`RNS/Link.py:459-474` → `def handshake(self)`) — ECDH with the responder's fresh X25519 pub, then HKDF over the shared secret with `salt = link_id`, derives `signing_key(32) || encrypt_key(32)` per SPEC.md §6.4. Link state transitions to `Link.ACTIVE`.
 6. The initiator's `established_callback` registered at step 2 — `LXMRouter.process_outbound` — fires, re-entering step 2 with the link now ACTIVE.
 
-A confirmed-MTU hint in the LRPROOF (length is `64+32+3 = 99` instead of `64+32 = 96`) updates `link.mtu` to the smaller of the responder's hint and the initiator's view (`RNS/Link.py:491-494` → `if self.initiator and len(packet.data)`).
+A confirmed-MTU hint in the LRPROOF (length is `64+32+3 = 99` instead of `64+32 = 96`) updates `link.mtu` to the smaller of the responder's hint and the initiator's view (`RNS/Link.py:516-519` → `if self.initiator and len(packet.data)`).
 
-Immediately after step 5 succeeds — and before any application DATA leaves — the initiator MUST emit a Link Round-Trip Time packet (`context = LRRTT (0xfe)`, `RNS/Link.py:528-529` → `if self.callbacks.link_established`). This is **not** an informational hint; the responder uses LRRTT receipt as the sole trigger to transition its own link state from `HANDSHAKE` to `ACTIVE` and to fire the application's `link_established_callback` (per SPEC.md §6.4.2). On the LXMF responder that callback is what installs `set_resource_strategy(ACCEPT_APP)` (`LXMF/LXMRouter.py::delivery_link_established` → `link.set_resource_strategy(RNS.Link.ACCEPT_APP)`); without it, every Resource ADV the initiator sends — including any LXM body large enough to spill from packet form into Resource form — silently hits the `ACCEPT_NONE` branch on the responder and is dropped. The initiator transitions to `ACTIVE` independently on LRPROOF validation, but the responder does not.
+Immediately after step 5 succeeds — and before any application DATA leaves — the initiator MUST emit a Link Round-Trip Time packet (`context = LRRTT (0xfe)`, `RNS/Link.py:553-554` → `if self.callbacks.link_established`). This is **not** an informational hint; the responder uses LRRTT receipt as the sole trigger to transition its own link state from `HANDSHAKE` to `ACTIVE` and to fire the application's `link_established_callback` (per SPEC.md §6.4.2). On the LXMF responder that callback is what installs `set_resource_strategy(ACCEPT_APP)` (`LXMF/LXMRouter.py::delivery_link_established` → `link.set_resource_strategy(RNS.Link.ACCEPT_APP)`); without it, every Resource ADV the initiator sends — including any LXM body large enough to spill from packet form into Resource form — silently hits the `ACCEPT_NONE` branch on the responder and is dropped. The initiator transitions to `ACTIVE` independently on LRPROOF validation, but the responder does not.
 
 ### 5. Transfer the LXM body over the active link
 
@@ -163,10 +163,10 @@ When the resource concludes successfully, the same `__mark_delivered` path runs 
 
 ### 9. Backchannel identification (optional, after first successful DIRECT delivery)
 
-`LXMF/LXMRouter.py:3073-3087` → `if lxmessage.method == LXMessage.DIRECT and`. After a DIRECT delivery completes (`lxmessage.state == DELIVERED`), if the link doesn't yet have a backchannel identity associated, the initiator's `LXMRouter` calls `direct_link.identify(backchannel_identity)`:
+`LXMF/LXMRouter.py:3075-3089` → `if lxmessage.method == LXMessage.DIRECT and`. After a DIRECT delivery completes (`lxmessage.state == DELIVERED`), if the link doesn't yet have a backchannel identity associated, the initiator's `LXMRouter` calls `direct_link.identify(backchannel_identity)`:
 
 - `direct_link.identify` sends an IDENTIFY packet on the link bound to one of the **sender's** local `lxmf.delivery` destinations.
-- The receiving side's `delivery_link_established` callback (set at `LXMRouter.py:2294-2301` → `def delivery_link_established(self, link)`) installs `delivery_packet` on the link's packet callback, so subsequent inbound DATA on this link reaches the LXMF parser.
+- The receiving side's `delivery_link_established` callback (set at `LXMRouter.py:2296-2303` → `def delivery_link_established(self, link)`) installs `delivery_packet` on the link's packet callback, so subsequent inbound DATA on this link reaches the LXMF parser.
 - The link is now usable in **both directions** without each side having to open its own Link to the other. The receiver can now reply over this same link.
 
 This enables an interactive conversation over a single link rather than each message opening a new link.

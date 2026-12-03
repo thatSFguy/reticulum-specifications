@@ -10,7 +10,8 @@
         "initiator_x25519_priv_hex": "1111111111111111111111111111111111111111111111111111111111111111",
         "initiator_ed25519_priv_hex": "2222222222222222222222222222222222222222222222222222222222222222",
         "responder_x25519_priv_hex": "3333333333333333333333333333333333333333333333333333333333333333",
-        "mode": "MODE_AES256_CBC (0x01)"
+        "mode": "MODE_AES256_CBC (0x01)",
+        "note": "The initiator X25519 key is fixed, not a stamped key (SPEC.md S6.1.1); its link-request stamp value is 0.2265625. Since RNS 1.6.2 a responder enforces LR_COST = 12.5 by default and would refuse this request. The vector pins the byte layout and key derivations, not acceptance."
       },
       "expected": {
         "linkrequest_raw_hex": "02008c670c64308e0325ea0fd7c72787449d007b4e909bbe7ffe44c465a220037d608ee35897d31ef972f07f74892cb0f73f13a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f02001f4",
@@ -40,7 +41,7 @@
           "body_hex": "4444444444444444444444444444444408eed3f995972368190afe8851fcc6850767824d5c8980840a16d4e5c873a5977669bb9c488d68ecf0da3ff6111cf630"
         }
       },
-      "rns_version_at_generation": "1.6.1",
+      "rns_version_at_generation": "1.6.2",
       "generator_script": "tools/regen_links.py",
       "verifies_spec_sections": [
         "6.1",

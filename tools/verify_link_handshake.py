@@ -52,6 +52,7 @@ import os
 import sys
 import struct
 import tempfile
+import time
 
 import RNS
 from RNS.Link import Link
@@ -126,11 +127,19 @@ def build_linkrequest():
         captured["request_data"] = packet.data
         return True
 
+    # Since RNS 1.6.2 (ALWAYS_STAMP_LRS) every LINKREQUEST is stamped, and a
+    # stamped one is built and sent from a background thread once the key
+    # search finishes (S6.1.1), so keep the capture in place until it lands.
     RNS.Transport.outbound = staticmethod(fake_outbound)
     try:
         link = Link(destination=bob_dest_out)
+        deadline = time.time() + 60
+        while "raw" not in captured and time.time() < deadline:
+            time.sleep(0.05)
     finally:
         RNS.Transport.outbound = real_outbound
+    if "raw" not in captured:
+        fail("S6.1 no LINKREQUEST was emitted within 60 s")
 
     return link, bob_dest, bob_id, captured
 

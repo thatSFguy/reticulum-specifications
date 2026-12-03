@@ -6,20 +6,26 @@ Since RNS 1.6 an initiator may make its ephemeral X25519 public key a
 meets the target for the link cost the destination announced in its S4.7
 trailer. The LINKREQUEST layout does not change; the stamp is the key.
 
-  1. Defaults: STAMP_LRS on, ALWAYS_STAMP_LRS off, LR_STAMPS_ENFORCED off,
-     LR_COST 12.5, LINK_COST_CAP 40; Link.STAMP_FAILURE = 0x04.
+  1. Defaults (RNS >= 1.6.2): STAMP_LRS on, ALWAYS_STAMP_LRS on,
+     LR_STAMPS_ENFORCED on, LR_COST 12.5, LINK_COST_CAP 40;
+     Link.STAMP_FAILURE = 0x04. (Through 1.6.1 the middle two were off.)
 
   2. Initiator, destination announced lr_cost 6: the LINKREQUEST is still
      64 or 67 bytes, and its X25519 key is valid against
      material = dest_hash || initiator_Ed25519_pub at cost 6.
 
-  3. Initiator, no announced cost: the request is not stamped (sent
-     synchronously from the constructor, as through RNS 1.5.7).
+  3. Initiator, no announced cost: stamped at LR_COST 12.5 (ALWAYS_STAMP_LRS,
+     the default since 1.6.2). With ALWAYS_STAMP_LRS off it is not stamped.
 
-  4. Responder, Link.validate_request: with LR_STAMPS_ENFORCED a request
+  4. Responder default: a destination with no link cost set still requires
+     LR_COST (get_link_cost falls back to it), so under the 1.6.2 defaults
+     an unstamped LINKREQUEST to any destination is refused.
+
+  5. Responder, Link.validate_request: with LR_STAMPS_ENFORCED a request
      below owner.get_link_cost() is refused (returns None) and a stamped
-     one is accepted; with enforcement off (the default) both are
-     accepted and the measured value is recorded on link.stamp_cost.
+     one is accepted; with enforcement off (the default through 1.6.1)
+     both are accepted and the measured value is recorded on
+     link.stamp_cost.
 
 Exit code 0 on PASS, non-zero on FAIL. Fails at RNS 1.5.7.
 """
@@ -88,11 +94,11 @@ def send_request(bob_id, bob_out, lr_cost):
 def verify_defaults():
     T = RNS.Transport
     got = (T.STAMP_LRS, T.ALWAYS_STAMP_LRS, T.LR_STAMPS_ENFORCED, T.LR_COST, T.LINK_COST_CAP, T.LINK_STAMP_TIMEOUT)
-    if got != (True, False, False, 12.5, 40, 15):
+    if got != (True, True, True, 12.5, 40, 15):
         fail(f"S6.1 (STAMP_LRS, ALWAYS_STAMP_LRS, LR_STAMPS_ENFORCED, LR_COST, LINK_COST_CAP, LINK_STAMP_TIMEOUT) = {got}")
     if Link.STAMP_FAILURE != 0x04:
         fail(f"S6.7.4 Link.STAMP_FAILURE = {Link.STAMP_FAILURE!r}, want 0x04")
-    print("PASS S6.1 defaults: stamp LRs when a cost is announced, enforcement off, LR_COST 12.5, cap 40; STAMP_FAILURE 0x04")
+    print("PASS S6.1 defaults: always stamp LRs, enforcement on, LR_COST 12.5, cap 40; STAMP_FAILURE 0x04")
 
 
 def verify_initiator():
@@ -114,9 +120,22 @@ def verify_initiator():
     _, bob_in2, bob_out2 = responder("plain")
     bob_id2 = bob_out2.identity
     link2, req2 = send_request(bob_id2, bob_out2, None)
-    if link2.stamp_cost is not None:
-        fail(f"S6.1 no announced cost, yet link.stamp_cost = {link2.stamp_cost!r}")
-    print("PASS S6.1 no announced lr_cost: the request is not stamped")
+    T = RNS.Transport
+    if link2.stamp_cost != T.LR_COST:
+        fail(f"S6.1 no announced cost: link.stamp_cost = {link2.stamp_cost!r}, want LR_COST {T.LR_COST}")
+    if not RNS.Stamps.stamp_valid(req2.data[:32], T.LR_COST, bob_out2.hash + req2.data[32:64]):
+        fail("S6.1 no announced cost: X25519 key does not meet LR_COST")
+    print("PASS S6.1 no announced lr_cost: stamped at LR_COST 12.5 (ALWAYS_STAMP_LRS)")
+
+    _, bob_in3, bob_out3 = responder("legacy")
+    T.ALWAYS_STAMP_LRS = False
+    try:
+        link3, _ = send_request(bob_out3.identity, bob_out3, None)
+    finally:
+        T.ALWAYS_STAMP_LRS = True
+    if link3.stamp_cost is not None:
+        fail(f"S6.1 ALWAYS_STAMP_LRS off, no announced cost, yet link.stamp_cost = {link3.stamp_cost!r}")
+    print("PASS S6.1 with ALWAYS_STAMP_LRS off (the default through 1.6.1) and no announced cost: not stamped")
     return bob_in, req, bob_in2, req2
 
 
@@ -143,25 +162,42 @@ def verify_responder(bob_in, stamped_req, bob_in2, plain_req):
     weak = RNS.Packet(bob_in, x + e, packet_type=RNS.Packet.LINKREQUEST)
     weak.pack()
 
-    T.LR_STAMPS_ENFORCED = True
-    try:
-        if validate(bob_in, weak) is not None:
-            fail("S6.1 enforced: a LINKREQUEST below the link cost was accepted")
-        link = validate(bob_in, stamped_req)
-        if link is None:
-            fail("S6.1 enforced: a stamped LINKREQUEST meeting the cost was refused")
-        if not link.stamp_cost >= 6.0:
-            fail(f"S6.1 accepted link records stamp_cost {link.stamp_cost!r}, want >= 6")
-    finally:
-        T.LR_STAMPS_ENFORCED = False
+    # bob_in2 never had a link cost set: it falls back to LR_COST, and the
+    # default enforcement refuses a request below that.
+    if bob_in2.get_link_cost() != T.LR_COST:
+        fail(f"S6.1 get_link_cost() with none set = {bob_in2.get_link_cost()!r}, want LR_COST")
+    while True:
+        x2 = RNS.Cryptography.X25519PrivateKey.generate().public_key().public_bytes()
+        e2 = RNS.Cryptography.Ed25519PrivateKey.generate().public_key().public_bytes()
+        if not RNS.Stamps.stamp_valid(x2, T.LR_COST, bob_in2.hash + e2):
+            break
+    weak2 = RNS.Packet(bob_in2, x2 + e2, packet_type=RNS.Packet.LINKREQUEST)
+    weak2.pack()
+    if validate(bob_in2, weak2) is not None:
+        fail("S6.1 default: an unstamped LINKREQUEST to a destination with no link cost set was accepted")
+    if validate(bob_in2, plain_req) is None:
+        fail("S6.1 default: a LINKREQUEST stamped at LR_COST was refused")
+    print("PASS S6.1 default: no link cost set -> LR_COST 12.5 required; unstamped request refused")
+
+    if validate(bob_in, weak) is not None:
+        fail("S6.1 enforced: a LINKREQUEST below the link cost was accepted")
+    link = validate(bob_in, stamped_req)
+    if link is None:
+        fail("S6.1 enforced: a stamped LINKREQUEST meeting the cost was refused")
+    if not link.stamp_cost >= 6.0:
+        fail(f"S6.1 accepted link records stamp_cost {link.stamp_cost!r}, want >= 6")
     print("PASS S6.1 LR_STAMPS_ENFORCED: below-cost request refused, stamped request accepted")
 
-    link = validate(bob_in, weak)
+    T.LR_STAMPS_ENFORCED = False
+    try:
+        link = validate(bob_in, weak)
+    finally:
+        T.LR_STAMPS_ENFORCED = True
     if link is None:
-        fail("S6.1 not enforced (default): a below-cost LINKREQUEST was refused")
+        fail("S6.1 not enforced: a below-cost LINKREQUEST was refused")
     if link.stamp_cost is None or link.stamp_cost >= 6.0:
         fail(f"S6.1 not enforced: recorded stamp_cost {link.stamp_cost!r}, want the measured value below 6")
-    print(f"PASS S6.1 default (not enforced): below-cost request accepted, value {link.stamp_cost} recorded")
+    print(f"PASS S6.1 not enforced (the default through 1.6.1): below-cost request accepted, value {link.stamp_cost} recorded")
 
 
 def main():
