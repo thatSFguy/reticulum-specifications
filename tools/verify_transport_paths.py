@@ -1,6 +1,6 @@
 """
 Verifier for SPEC.md path-table and relay-forwarding behaviour on a
-transport-enabled node (S4.5 step 6.3, S12.2, S12.4, S7.5/S9.7, S16.1).
+transport-enabled node (S4.5 step 6.3, S12.2, S12.3.4, S12.4, S7.5/S9.7, S16.1).
 
 Runs one upstream RNS instance with `enable_transport = Yes` and stub
 interfaces (real `RNS.Interfaces.Interface.Interface` subclasses whose
@@ -43,6 +43,10 @@ timebase can be chosen per case.
      unused_path_linger (x PATH_SLOW_LINGER_FACTOR on slow interfaces),
      hops > HOP_LIMITER, vanished interface. Paths do NOT expire "within
      minutes": the shortest lifetime of any path is the never-used linger.
+  5. S12.3.4 announce rate control: defaults 3600 s / grace 5 / penalty 0;
+     through Transport.inbound, six rapid announces are queued for
+     rebroadcast and the seventh is not, though it still updates the route
+     (not the timestamp or expiry); rebroadcast counts over a simulated 24 h.
 
 Exit code 0 on PASS, non-zero on FAIL. Fails before RNS 1.6 (no IDX_PT_USED,
 no prefilter, no gravity).
@@ -479,6 +483,43 @@ def verify_expiry(A):
           "hops > HOP_LIMITER and vanished-interface paths dropped")
 
 
+def verify_announce_rate_control():
+    r = RNS.Reticulum.get_instance()
+    got = (r._default_ar_target(), r._default_ar_grace(), r._default_ar_penalty())
+    if got != (3600, 5, 0):
+        fail(f"S12.3.4 default target/grace/penalty = {got}, spec says (3600, 5, 0)")
+
+    iface = StubIface("rate")
+    iface.announce_rate_target, iface.announce_rate_grace, iface.announce_rate_penalty = got
+    ann = Announcer()
+    t0 = int(time.time()) - 1000
+    before = None
+    for n in range(1, 8):
+        nh = bytes([n]) * 16
+        feed(ann.raw(bytes([n]) * 5, t0 + n, 2, nh), iface)
+        entry = T.path_table.get(ann.hash)
+        if entry is None or entry[TM.IDX_PT_NEXT_HOP] != nh:
+            fail(f"S12.3.4 announce {n} did not update the route")
+        queued = ann.hash in T.announce_table
+        if queued != (n <= 6):
+            fail(f"S12.3.4 announce {n} {'was' if queued else 'was not'} queued for rebroadcast")
+        times = (entry[TM.IDX_PT_TIMESTAMP], entry[TM.IDX_PT_EXPIRES])
+        if n == 7 and times != before:
+            fail("S12.3.4 a rate-blocked announce refreshed the path timestamp or expiry")
+        before = times
+    T.interfaces.remove(iface)
+    print("PASS S12.3.4 announces 1-6 in quick succession are queued for rebroadcast, the 7th is "
+          "not; it updates the route but not the timestamp or expiry")
+
+    for minutes, sent, want in ((10, 144, 25), (30, 48, 20), (60, 24, 24)):
+        table = type(T.announce_rate_table)(max_timestamps=T.MAX_RATE_TIMESTAMPS)
+        passed = sum(not table.check_and_update(b"d" * 16, 1e6 + i * minutes * 60, *got)
+                     for i in range(sent))
+        if passed != want:
+            fail(f"S12.3.4 every {minutes} min for 24 h: {passed} of {sent} pass, spec says {want}")
+    print("PASS S12.3.4 rebroadcast over 24 h: 25 of 144 at 10 min, 20 of 48 at 30 min, 24 of 24 at 60 min")
+
+
 def main():
     T.DESTINATION_VALUE = 6.0
     T.DESTINATION_COST = 6.0
@@ -498,6 +539,7 @@ def main():
         verify_lr_forwarding(D2, D1, NHX)
         verify_local_lr_clamp()
         verify_expiry(A)
+        verify_announce_rate_control()
     finally:
         T.jobs_lock.release()
     print("ALL PASS")

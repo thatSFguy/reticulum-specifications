@@ -12,7 +12,7 @@ Out of scope: the relay-side rebroadcast (`forward-announce.md` — see [`../SPE
 
 `RNS/Destination.py:288-321` → `def announce(self, app_data=None, path_response=False, attached_interface=None, tag=None, send=True):` (the public entry point only; the build is `_announce`, step 2). Triggers:
 
-- Periodic re-announce loop (every 5-15 minutes per §7.5; LXMF runs this from `LXMRouter.jobs`).
+- Periodic re-announce loop, run by the application (step 9; cadence in [`../SPEC.md`](../SPEC.md) §9.7).
 - Application-explicit announce (e.g. user clicks "announce now" in Sideband).
 - Path-response branch — see [`path-discovery.md`](path-discovery.md) step 6.
 
@@ -116,7 +116,7 @@ Same broadcast branch as a path? request (`flows/path-discovery.md` step 2) — 
 
 ### 9. Periodic re-announce loop
 
-LXMF runs this via `LXMRouter.jobs` calling `LXMRouter.announce_propagation_node` and `LXMRouter.announce_destination` (for delivery destinations) at the configured cadence. Default re-announce interval is 5-15 minutes per §7.5. Without it, transit-relay path tables age out within minutes and peers can't message you.
+The application owns this loop; `LXMRouter` has no re-announce timer. `lxmd` runs one in its own `jobs` thread, only for destinations with an `announce_interval` configured (`LXMF/Utilities/lxmd.py:483-487` → `message_router.announce(lxmf_destination.hash)`). Its example config suggests 360 minutes. See [`../SPEC.md`](../SPEC.md) §9.7 for the recommended cadence and for announcing when connectivity changes. Without re-announces, peers that have not used your path lose it (§12.4.2) and need a path request to reach you.
 
 ---
 
@@ -155,4 +155,4 @@ Total ≤ 484 bytes (§4.5, RNS ≥ 1.6).
 | 7 | `RNS/Destination.py` | `_announce`, Packet construction |
 | 7 | `RNS/Packet.py` | `pack`: ANNOUNCE skips encryption; `HEADER_1` headroom check |
 | 8 | `RNS/Transport.py` | `_outbound` broadcast branch |
-| 9 | `LXMF/LXMRouter.py` | jobs / re-announce cadence |
+| 9 | `LXMF/Utilities/lxmd.py` | `jobs`: optional re-announce timers |

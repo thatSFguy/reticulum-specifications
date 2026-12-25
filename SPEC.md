@@ -2754,7 +2754,7 @@ A minimal client may keep just the current ratchet privkey, accepting that the b
 
 ### 7.5 Periodic re-announce
 
-A path that is in use lasts a long time: `PATH_TIMEOUT` is one week on most interfaces, shorter on access-point and roaming interfaces (§12.4.1). A path nobody has used yet is dropped much sooner, since RNS 1.6: after `UNUSED_PATH_LINGER` = 1.75 h on a transport node and `UNUSED_PATH_LINGER_LEAF` = 12 min on a leaf (§12.4.2). On interfaces slower than 25,000 bit/s, which includes nearly every LoRa setting, both are ten times longer: 17.5 h and 2 h. So a destination that announces once and is then contacted later can find its path already gone, on leaves first. Clients should re-announce periodically, at a cadence that depends on the interface; §9.7 has the guidance. Peers that still lack a path fall back to a path request (§7.1).
+A path that is in use lasts a long time: `PATH_TIMEOUT` is one week on most interfaces, shorter on access-point and roaming interfaces (§12.4.1). A path nobody has used yet is dropped much sooner, since RNS 1.6: after `UNUSED_PATH_LINGER` = 1.75 h on a transport node and `UNUSED_PATH_LINGER_LEAF` = 12 min on a leaf (§12.4.2). On interfaces slower than 25,000 bit/s, which includes nearly every LoRa setting, both are ten times longer: 17.5 h and 2 h. So a destination that announces once and is then contacted later can find its path already gone, on leaves first. Clients should announce when their connectivity changes and re-announce periodically, normally every 1–6 h; §9.7 has the guidance. Peers that still lack a path fall back to a path request (§7.1).
 
 ### 7.6 `TCPServerInterface.OUT` is True by default in practice
 
@@ -3170,13 +3170,20 @@ LoRa devices without an RTC will populate the LXMF `timestamp` field with second
 
 A path does not live forever after one announce. Its TTL is long: `PATH_TIMEOUT` (1 week) on a default interface, 1 day in access-point mode, 6 hours in roaming mode (§12.4.1). But since RNS 1.6 a path that no traffic has used is evicted much sooner: after 1.75 h on a transport node and 12 min on a leaf, or 17.5 h and 2 h when the path runs over an interface slower than 25,000 bit/s (§12.4.2). A peer that learned your path but has not yet sent to you will usually have lost it by the time it does. It then needs a path request (§7.1) that you answer (§7.2), or a fresh announce from you. A periodic re-announce keeps paths present across the mesh. (See also §7.5.) Verified by `tools/verify_transport_paths.py`.
 
-There is **no upstream-mandated default** — `RNS/Reticulum.py:1211` → `if discovery_announce_interval ==` uses `6*60*60` (6 h) for interface-level *discovery* announces and `RNS/Transport.py:371` → `mgmt_announce_interval =` uses `2*60*60` (2 h) for transport-management announces, but those are not the cadence end-user destinations announce at. The upstream manual recommends 30–60 minutes for a desktop client. Practical guidance for application destinations:
+Upstream enforces no cadence on the announcing side, but its advice is clear. The Reticulum 1.6.2 manual ([Announce Rate Control](https://github.com/markqvist/Reticulum/blob/1.6.2/docs/source/interfaces.rst#announce-rate-control)) says most applications can announce at start "and then only once every 6 hours or so", and that an application that seems to need more than one announce an hour is "most likely doing something wrong". It allows that very fast networks can support more. The defaults agree: `lxmd`'s example config suggests 6 h for its delivery destination (`LXMF/Utilities/lxmd.py:1163` → `# announce_interval = 360`), interface *discovery* announces default to 6 h (`RNS/Reticulum.py:1211` → `if discovery_announce_interval ==`), and transport-management announces go out every 2 h (`RNS/Transport.py:371` → `mgmt_announce_interval =`).
 
-| Deployment | RECOMMENDED cadence |
+**Transport nodes hold you to about one announce an hour.** By default a transport node rebroadcasts a destination's announces at most once per 3600 s, after a grace of 5 early ones (§12.3.4). A faster timer therefore reaches few nodes beyond those that hear you directly. It also uses up the grace: when you then move and announce from the new location, that announce may not be relayed.
+
+So announce on events, and use the timer only as a backstop:
+
+| Situation | RECOMMENDED |
 |---|---|
-| LoRa or other interface below 25,000 bit/s | 30–60 min, longer on slow settings or busy channels (see below). Unused paths last at least 2 h here, so a faster cadence only spends airtime |
-| Always-on rnsd-on-IP relay | 15–30 min. Longer than a leaf's 12 min linger, so a leaf that has never used the path may need a path request; transport nodes keep it |
-| Mobile / power-constrained client on a fast interface | 5–10 min while active, suppress while suspended |
+| Any node | Announce at start, and when an interface comes up or reconnects |
+| Stationary | Every 1–6 h. Hourly is the fast end; go longer on slow settings or busy channels (see below) |
+| Moving between relays or gateways | Announce when connectivity changes. If the application cannot detect that, a 10–15 min timer, only while moving |
+| Fast interface, peers in direct range | 5–10 min is acceptable while active; suppress while suspended |
+
+The events and ranges in this table are guidance. The 1–6 h range follows the upstream advice above; the moving and direct-range timers are a judgement, not upstream values. Between announces, a peer whose unused path has lapsed recovers it with a path request, so answering those (§7.2) matters more than a short timer.
 
 **On slow interfaces, budget announces by airtime.** An RNode's on-air bitrate is (`RNS/Interfaces/RNodeInterface.py:699-701` → `self.bitrate = self.r_sf * (`):
 
@@ -3193,9 +3200,9 @@ Every relay that rebroadcasts the announce spends that airtime again, on the sam
 | SF10 / 250 kHz / 4:5 | 1953 bit/s | 1.0 s | 0.17% |
 | SF12 / 125 kHz / 4:8 | 183 bit/s | 10.9 s | 1.8% |
 
-Multiply by the number of announcing destinations and by the number of relays in range. At SF12 / 125 kHz / 4:8, ten destinations at that cadence fill 18% of the channel before any relay repeats them.
+Multiply by the number of announcing destinations and by the number of relays in range. At SF12 / 125 kHz / 4:8, ten destinations at that cadence fill 18% of the channel before any relay repeats them. Hourly announces cost a sixth of this.
 
-AVOID < 60 s — short intervals trigger ingress rate limiting (§4.5 step 8) and burn ratchet-ring slots without benefit, since ratchets only rotate every 30 min anyway (§7.3.1). AVOID intervals close to the linger that applies (12 min on fast interfaces, 2 h on slow ones, for paths held by leaves) if you depend on peers having a path without asking: one lost announce then leaves a gap that only a path request can fill.
+Announcing more often has no benefit for ratchets either: they rotate at most every 30 min (§7.3.1).
 
 ### 9.8 The destination hash uses the bare app-name string
 
@@ -4395,6 +4402,30 @@ The cap is per-interface, not global — a relay with multiple interfaces budget
 #### 12.3.3 Path-response announces don't rebroadcast
 
 `packet.context == PATH_RESPONSE` short-circuits the rebroadcast branch (`RNS/Transport.py:2722` → `if (RNS.Reticulum.transport_enabled() or is_from_local_client) and packet.context != RNS.Packet.PATH_RESPONSE:`). Path-response announces travel back along the reverse path from the responder to the requester (see §7.2 and `flows/path-discovery.md`), and the relay's job is to forward them on a single specific interface (`attached_interface`), not re-broadcast to the whole mesh. Mishandling this would multiply path-response traffic by the relay fanout.
+
+#### 12.3.4 Per-destination announce rate control
+
+A transport node limits how often it rebroadcasts announces for any one destination. When transport is enabled, every interface without explicit settings gets the defaults (`RNS/Reticulum.py:1174` → `if announce_rate_target  == None: announce_rate_target  = self._default_ar_target()`):
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `announce_rate_target` | 3600 s (`RNS/Interfaces/Interface.py:89` → `DEFAULT_AR_TARGET        = 3600`) | Minimum time between announces |
+| `announce_rate_grace` | 5 (`RNS/Interfaces/Interface.py:91` → `DEFAULT_AR_GRACE         = 5`) | Early announces tolerated before blocking |
+| `announce_rate_penalty` | 0 s (`RNS/Interfaces/Interface.py:90` → `DEFAULT_AR_PENALTY       = 0`) | Extra blocking time |
+
+The check runs on each accepted announce that is not a path response (`RNS/Storage.py:69-108` → `def check_and_update(self, destination_hash, now, target, grace, penalty):`). An announce that arrives less than `target` after the last unblocked one adds a violation; one that keeps to the target removes one. Once violations exceed the grace, announces are blocked until `target + penalty` after the last unblocked one. The first announce after that passes only because it kept to the target, and the next early one is blocked again.
+
+A blocked announce is not rebroadcast. It still updates the relay's own route (next hop, hops, interface), but not the entry's timestamp or expiry (`RNS/Transport.py:2839-2850` → `# Rate-limited announces do not update liveness`).
+
+Over 24 h with the defaults:
+
+| Announce every | Sent | Rebroadcast |
+|---|---|---|
+| 10 min | 144 | 25 |
+| 30 min | 48 | 20 |
+| 60 min | 24 | 24 |
+
+Verified by `tools/verify_transport_paths.py`.
 
 ### 12.4 Path table management
 
