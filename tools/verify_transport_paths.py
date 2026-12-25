@@ -36,7 +36,8 @@ timebase can be chosen per case.
      MTU clamp to min(next-hop HW_MTU, previous-hop HW_MTU), signalling
      left alone when the path is not narrower, stripped when the outbound
      interface supports neither AUTOCONFIGURE_MTU nor FIXED_MTU or has no
-     HW_MTU.
+     HW_MTU. S6.6.3: the same clamp for a LINKREQUEST addressed to a local
+     destination, using the receiving interface.
   4. S12.4.1 / S12.4.2 / S16.1 path-expiry constants and the Transport.jobs
      cull: TTL by interface mode, never-used early expiry after
      unused_path_linger (x PATH_SLOW_LINGER_FACTOR on slow interfaces),
@@ -385,6 +386,36 @@ def verify_lr_forwarding(D2, D1, NHX):
 
 # --- expiry constants and culling -------------------------------------------
 
+def verify_local_lr_clamp():
+    """S6.6.3: a LINKREQUEST for a local destination is clamped before the destination sees it."""
+    local = RNS.Destination(RNS.Identity(), RNS.Destination.IN, RNS.Destination.SINGLE,
+                            "verify_transport_paths", "local")
+    seen = []
+    local.receive = lambda packet: seen.append(bytes(packet.data))
+    sig = lambda mtu: ((mtu & 0x1FFFFF) | (((RNS.Link.MODE_DEFAULT << 5) & 0xE0) << 16)).to_bytes(3, "big")
+    cases = [
+        ("AUTOCONFIGURE_MTU, HW_MTU 8192", dict(hw_mtu=8192), 8192, sig(8192)),
+        ("AUTOCONFIGURE_MTU, HW_MTU 1064", dict(hw_mtu=1064), 8192, sig(1064)),
+        ("no MTU autoconfiguration", dict(hw_mtu=8192, autoconf=False), 8192, sig(500)),
+        # The strip branch is unreachable: inbound's frame-size check cannot handle None.
+        ("HW_MTU None", dict(hw_mtu=None), 8192, None),
+        ("no signalling", dict(hw_mtu=1064), None, b""),
+    ]
+    for desc, kw, mtu, want in cases:
+        iface = StubIface(f"local-{desc}", **kw)
+        keys = os.urandom(64)
+        seen.clear()
+        # HEADER_1 | BROADCAST | SINGLE | LINKREQUEST
+        T.inbound(bytes([0x02, 0]) + local.hash + b"\x00" + keys + (sig(mtu) if mtu else b""), iface)
+        if seen != ([] if want is None else [keys + want]):
+            fail(f"S6.6.3 local LINKREQUEST, {desc}: destination saw trailers "
+                 f"{[s[64:].hex() for s in seen]}, want {'no delivery' if want is None else want.hex() or '(empty)'}")
+        T.interfaces.remove(iface)
+    T.deregister_destination(local)
+    print("PASS S6.6.3 LINKREQUEST for a local destination: clamped to the receiving interface's HW_MTU, or to "
+          "500 without AUTOCONFIGURE_MTU/FIXED_MTU; nothing is received at all when HW_MTU is None")
+
+
 def verify_expiry(A):
     want = {
         "PATH_TIMEOUT": 7 * 24 * 3600, "AP_PATH_TIME": 24 * 3600, "ROAMING_PATH_TIME": 6 * 3600,
@@ -465,6 +496,7 @@ def main():
         out_if = StubIface("out", hw_mtu=8192)
         D2, D1, NHX = verify_data_forwarding(in_if, out_if)
         verify_lr_forwarding(D2, D1, NHX)
+        verify_local_lr_clamp()
         verify_expiry(A)
     finally:
         T.jobs_lock.release()

@@ -106,6 +106,13 @@ A target is **slow** when its round trip exceeds `DELIVERY_RETRY_WAIT` (10 s) (`
 - an earlier, unfinished message in the queue has the same target, or
 - **any** message, to any destination, is in flight on a slow path: an OPPORTUNISTIC one in `SENT`, or a DIRECT or PROPAGATED one in `SENDING`.
 
+These are two separate rules with different lifetimes:
+
+1. **Per target, for the earlier message's whole life.** Later messages to the same target wait until it is finished, including while it waits for a path, builds a link or sits between attempts.
+2. **Across all slow targets, only while a message is in flight.** A DIRECT or PROPAGATED message holds the others only in `SENDING`, on an active link. Requesting a path, building a link and waiting between attempts do not hold them, so an unreachable DIRECT recipient does not block messages to anyone else.
+
+OPPORTUNISTIC messages are the exception to that last point. They stay in `SENT` between retries, so **one unreachable OPPORTUNISTIC recipient on a slow path holds every other slow-path message** until it is delivered or fails. Both rules verified by `tools/verify_lxmf_outbound_retry.py`.
+
 So across all slow destinations, one message at a time is in flight, in queue order. A held message does not count attempts and is never failed for running out of them. When the in-flight message is delivered or propagated, its `concluded_callback` (`outbound_concluded`, `LXMF/LXMRouter.py:2070-2075` → `def outbound_concluded(self, lxmessage):`) starts `process_outbound` at once, so the next message doesn't wait for a tick.
 
 A message whose path has just been dropped has no round trip, so its target stops counting as slow until the path returns.

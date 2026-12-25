@@ -65,15 +65,16 @@ self.adv_sent = time.time()
 
 `ResourceAdvertisement(self).pack()` returns msgpack bytes of the dict in SPEC.md §10.4 — the `m` field carries up to `HASHMAP_MAX_LEN ≈ ⌊(LINK_MDU - 134)/4⌋` map_hashes (i.e. enough for a moderate transfer; multi-segment hashmaps continue via RESOURCE_HMU in step 7 below).
 
-The advertisement packet is sent as a regular Link DATA packet (so it is Token-encrypted by the Link's session key) and gets a Reticulum-level PROOF receipt back per SPEC.md §6.5.
+The advertisement packet is sent as a regular Link DATA packet (so it is Token-encrypted by the Link's session key). It gets no Reticulum-level PROOF (SPEC.md §10.6); the first RESOURCE_REQ is the acknowledgement.
 
 ### 4. Watchdog: retry advertisement up to MAX_ADV_RETRIES
 
-`RNS/Resource.py:589-602` → `if self.status == Resource.ADVERTISED:`. While `status == ADVERTISED` and no RESOURCE_REQ has arrived, the watchdog retransmits the advertisement up to `MAX_ADV_RETRIES = 4` times. After the 4th retry without a request, the resource is cancelled with status `FAILED` and a callback to the caller.
+`RNS/Resource.py:589-602` → `if self.status == Resource.ADVERTISED:`. While `status == ADVERTISED` and no RESOURCE_REQ has arrived, the watchdog retransmits the advertisement every `timeout + 1.0` s, up to `MAX_ADV_RETRIES = 4` times. `timeout` is `link.rtt × 6` unless the caller passed one. If the wait after the 4th retry also passes without a request, the sender emits `RESOURCE_ICL` and the resource is cancelled with status `FAILED` and a callback to the caller.
 
 Reasons the advertisement might not solicit a response:
 - The receiver's app rejected it via `Resource.reject(adv_packet)` (returns `RESOURCE_RCL`).
-- The Link's RTT is so long that the watchdog's `PROOF_TIMEOUT_FACTOR = 3` window expires before any reply.
+- The receiver is not accepting resources (`ACCEPT_NONE`), which sends nothing back (SPEC.md §10.9).
+- The advertisement, or the first RESOURCE_REQ, was lost.
 - The Link torn down between advertisement and first request.
 
 ### 5. First RESOURCE_REQ arrives → fulfillment loop
@@ -94,7 +95,7 @@ Per SPEC.md §10.5. The initiator's `request(request_data)` handler:
 4. For each requested map_hash, find the matching part and call `part.send()` (or `part.resend()` if it was sent previously). Each fulfilled part is a single Link DATA packet with `context = RESOURCE (0x01)`.
 5. Update `self.last_part_sent` and `self.last_activity` for the watchdog.
 
-Each part packet is itself a Link DATA packet, so it gets a Reticulum-level PROOF receipt back from the receiver per SPEC.md §6.5 — meaning every part involves two round-trips: one for the part itself and one for its Reticulum-level proof.
+Parts are Link DATA packets but get no Reticulum-level PROOF (SPEC.md §10.6). The receiver's next RESOURCE_REQ is what tells the sender that the window arrived, so each window costs one round trip.
 
 ### 6. Receiver requests next window
 
@@ -137,27 +138,28 @@ If the proof is malformed or doesn't match, the resource is **NOT** retried — 
 
 Either side can cancel at any point with body = `resource_hash(32)`:
 
-- **`RESOURCE_ICL (0x06)`** — initiator cancel. Causes: `MAX_RETRIES = 16` consecutive request rounds with no progress; Link torn down; explicit `Resource.cancel()` call.
-- **`RESOURCE_RCL (0x07)`** — receiver cancel. Causes: app callback rejected the advertisement (`Resource.reject(adv_packet)`); `Resource.cancel()` from receiver side.
+- **`RESOURCE_ICL (0x06)`** — initiator cancel. Causes: an unanswered advertisement (step 4); no request for the whole idle timeout, or no final proof (step 10); Link torn down; explicit `Resource.cancel()` call.
+- **`RESOURCE_RCL (0x07)`** — receiver cancel. Causes: app callback rejected the advertisement (`Resource.reject(adv_packet)`); `Resource.cancel()` from receiver side, including 16 re-requests in a row with no part arriving.
 
-Both transition `status = FAILED` and notify `link.resource_concluded(self)` so the Link can free its tracking entry.
+The side that cancels ends in `FAILED`; an initiator that receives an RCL ends in `REJECTED` (SPEC.md §10.9). Both notify `link.resource_concluded(self)` so the Link can free its tracking entry.
 
 ### 10. Watchdog and recovery
 
-`RNS/Resource.py:577-687` → `def watchdog_job(self)`. The Resource owns a watchdog thread that runs through the lifecycle and adjusts timeouts based on observed link RTT. Key points for interop:
+`RNS/Resource.py:577-687` → `def watchdog_job(self)`. The Resource owns a watchdog thread that runs through the lifecycle. All its timeouts measure **idle time**; neither side limits the total length of a transfer. SPEC.md §10.10.1 has the full formulas:
 
-- **Per-part timeout:** `PART_TIMEOUT_FACTOR = 4` × (link RTT) before any part has arrived; drops to `PART_TIMEOUT_FACTOR_AFTER_RTT = 2` once RTT is calibrated.
-- **Proof timeout:** `PROOF_TIMEOUT_FACTOR = 3` × link RTT after all parts have been sent.
-- **HMU wait factor:** `HMU_WAIT_FACTOR = 3.5` × link RTT after sending RESOURCE_HMU before assuming it was lost.
-- **Sender grace:** `SENDER_GRACE_TIME = 10s` — extra wait at end-of-transfer before declaring failure if some parts haven't been requested.
+- **Sender, parts moving:** cancel after `rtt × 6 × 16 + 10 + 68` s without sending a part or an HMU. `rtt` is measured from the last advertisement to the first RESOURCE_REQ.
+- **Sender, all parts sent:** wait `rtt × 3 + 10` s for the RESOURCE_PRF, four times, then cancel.
+- **Receiver, waiting for parts:** re-request after `2 × (outstanding_parts × sdu × 8) / eifr`, where `eifr` is the measured data rate in bit/s, plus 0.25 s and 0.5 s for each retry used. This is **not** a multiple of link RTT, which is far too short on slow links.
+- **Receiver, waiting for an HMU:** add `3.5 × (sdu × 8) / eifr` to that.
+- **Receiver, giving up:** RESOURCE_RCL on the timeout after 16 re-requests in a row with no part arriving.
 
-These are not negotiated — both sides use their own constants. Two implementations with different watchdog tuning interop fine, but may diverge in how aggressively they cancel a struggling transfer.
+These are not negotiated — both sides use their own constants. Two implementations with different watchdog tuning interop fine, but may diverge in how aggressively they cancel a struggling transfer. A sender less patient than the receiver's retries kills transfers the receiver would have completed.
 
 ---
 
 ## Wire-byte summary
 
-Three round-trips compose a Resource's lifetime on the wire (single-segment, hashmap-fits-in-ADV case):
+Two round trips, plus one more for each extra window, compose a Resource's lifetime on the wire (single-segment, hashmap-fits-in-ADV case):
 
 ```
                                          Initiator                   Receiver
@@ -165,20 +167,13 @@ Three round-trips compose a Resource's lifetime on the wire (single-segment, has
    (msgpack dict, hashmap fragment,
     encrypted via Link Token)                                         (parses ADV, accepts)
 
-   PROOF (LINKPROOF, ctx=0xFD)            ◄──────────────────────────  (Reticulum-level
-                                                                        ack of ADV)
-
 2. RESOURCE_REQ (DATA, ctx=0x03)          ◄──────────────────────────  (asks for parts)
    (exhausted_flag || resource_hash
     || requested_map_hashes)
 
-   PROOF (LINKPROOF, ctx=0xFD)            ──────────────────────────►
-
 3. RESOURCE × N (DATA, ctx=0x01)          ──────────────────────────►  (N = window size)
    (one part each, encrypted via
     Link Token)
-
-   PROOF × N (LINKPROOF, ctx=0xFD)        ◄──────────────────────────
 
    ... loop steps 2-3 until all parts delivered ...
 

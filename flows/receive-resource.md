@@ -7,7 +7,7 @@ The inverse of [`send-resource.md`](send-resource.md). What happens chronologica
 ## Preconditions
 
 - Link is `ACTIVE` (§6).
-- Receiver registered a `resource_strategy` on the Link via `set_resource_strategy(...)` — `ACCEPT_NONE`, `ACCEPT_APP`, or `ACCEPT_ALL`. Default `ACCEPT_NONE` rejects every Resource on the link; LXMF and NomadNet flip this to `ACCEPT_APP` so an app callback can decide.
+- Receiver registered a `resource_strategy` on the Link via `set_resource_strategy(...)` — `ACCEPT_NONE`, `ACCEPT_APP`, or `ACCEPT_ALL`. Default `ACCEPT_NONE` silently ignores every Resource on the link; LXMF and NomadNet flip this to `ACCEPT_APP` so an app callback can decide.
 
 ---
 
@@ -19,10 +19,10 @@ Inbound Link DATA packet with `context = RESOURCE_ADV (0x02)`. `Link.__receive` 
 
 ### 2. Resource accept / reject decision
 
-Branch by `resource_strategy`:
+Unpack the advertisement first. If that fails, the receiver tears the **link** down (SPEC.md §10.9). If a resource with the same `h` is already arriving, ignore this copy (§10.4). Request and response resources (§11) are decided by size limits, not by strategy. Otherwise branch by `resource_strategy`:
 
-- **`ACCEPT_NONE`** → call `RNS.Resource.reject(adv_packet)` which sends `RESOURCE_RCL` back; resource is dropped.
-- **`ACCEPT_APP`** → run the application callback `link.callbacks.resource(adv)`. If it returns truthy, `RNS.Resource.accept(...)`; otherwise reject.
+- **`ACCEPT_NONE`** → drop the advertisement and send nothing. The sender retries until it gives up.
+- **`ACCEPT_APP`** → run the application callback `link.callbacks.resource(adv)`. If it returns truthy, `RNS.Resource.accept(...)`; otherwise `RNS.Resource.reject(adv_packet)`, which sends `RESOURCE_RCL`. With no callback set, drop it silently.
 - **`ACCEPT_ALL`** → unconditional `RNS.Resource.accept(...)`.
 
 `Resource.accept` (`RNS/Resource.py:169-246` → `def accept(advertisement_packet`) constructs a receiver-side Resource object, copies fields from the advertisement, sets `status = TRANSFERRING`, and queues the first request.
@@ -46,6 +46,8 @@ Successful match: `parts[i] = part_data`, `consecutive_completed_height` advance
 ### 5. Repeat steps 3-4 until `received_count == total_parts`
 
 When the receiver has consumed every map_hash in the current segment, it issues another RESOURCE_REQ. If the hashmap is exhausted (`exhausted_flag = 0xFF`), the sender responds with a RESOURCE_HMU carrying the next hashmap segment (§10.7), and the loop continues.
+
+If parts stop arriving, the receiver re-requests the missing ones with a smaller window. The timeout follows the measured data rate, not link RTT (SPEC.md §10.10.1).
 
 ### 6. `Resource.assemble()` reassembles, validates, decrypts
 
