@@ -34,6 +34,8 @@ instead of sent. Checks:
      slow path, every other message to a slow target is held, on any
      destination, and a held message neither counts attempts nor fails.
      When the in-flight message concludes, the next one starts at once.
+     A DIRECT message is in flight only in SENDING: while its link is
+     being built it holds later messages to the same target only.
 
   7. PROPAGATED with no outbound propagation node: handle_outbound fails
      the message and raises IOError.
@@ -352,6 +354,36 @@ def verify_slow_path_hold(router, source):
           f"the first while others waited, none counted); the next starts as soon as it concludes")
 
 
+def verify_slow_path_direct_hold(router, source):
+    """A DIRECT message holds other slow targets only in SENDING, not while its link is being built."""
+    reset(router)
+    first_hop[0] = RNS.Reticulum.DEFAULT_PER_HOP_TIMEOUT + 4
+    m1, d1 = message(source, LXMessage.DIRECT)
+    m1_next = LXMessage(d1, source, "second", desired_method=LXMessage.DIRECT)
+    m2, d2 = message(source, LXMessage.DIRECT)
+    paths.update((d1.hash, d2.hash))
+    for m in (m1, m1_next, m2):
+        router.handle_outbound(m)
+        settle(router)
+    if m1.state != LXMessage.OUTBOUND or m1.delivery_attempts != 1:
+        fail(f"S7.1 slow DIRECT setup: state {m1.state:#x}, attempts {m1.delivery_attempts}")
+    if m2.delivery_attempts != 1 or m1_next.delivery_attempts != 0:
+        fail(f"S7.1 slow DIRECT with a pending link: other target {m2.delivery_attempts} attempts (want 1), "
+             f"same target {m1_next.delivery_attempts} (want 0)")
+    for d in (d1, d2):
+        router.direct_links[d.hash].status = FakeLink.ACTIVE
+    router.process_outbound()
+    settle(router)
+    if m1.state != LXMessage.SENDING or m2.state != LXMessage.OUTBOUND:
+        fail(f"S7.1 slow DIRECT on active links: states {m1.state:#x}, {m2.state:#x}; want SENDING, OUTBOUND (held)")
+    for m in (m1, m1_next, m2):
+        router.pending_outbound.remove(m)
+    router.direct_links.clear()
+    first_hop[0] = RNS.Reticulum.DEFAULT_PER_HOP_TIMEOUT
+    print("PASS S7.1 slow path, DIRECT: building a link holds only later messages to the same target; "
+          "SENDING on an active link holds every slow target")
+
+
 def verify_propagated_without_node(router, source):
     reset(router)
     m, _ = message(source, LXMessage.PROPAGATED)
@@ -378,6 +410,7 @@ def main():
         verify_schedule(router, source)
         verify_debounce(router, source)
         verify_slow_path_hold(router, source)
+        verify_slow_path_direct_hold(router, source)
         verify_propagated_without_node(router, source)
         print("ALL PASS")
         sys.stdout.flush()

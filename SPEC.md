@@ -2128,7 +2128,7 @@ else:
     signalling_bytes = Link.signalling_bytes(RNS.Reticulum.MTU, self.mode)
 ```
 
-When the responder emits an LRPROOF with signalling, the encoded `mtu` is simply the value that arrived in the LINKREQUEST (`link.mtu = Link.mtu_from_lr_packet(packet) or RNS.Reticulum.MTU` in `validate_request`, then `RNS/Link.py:477-482` → `def prove(self):`). The responder applies no clamp of its own. The clamping happens on the way: each transit relay rewrites the LINKREQUEST's signalling bytes before forwarding it (`RNS/Transport.py:2437-2465` → `if packet.packet_type == RNS.Packet.LINKREQUEST:`). For a LINKREQUEST that carries signalling:
+When the responder emits an LRPROOF with signalling, the encoded `mtu` is simply the value that arrived in the LINKREQUEST (`link.mtu = Link.mtu_from_lr_packet(packet) or RNS.Reticulum.MTU` in `validate_request`, then `RNS/Link.py:477-482` → `def prove(self):`). `Link` itself applies no clamp, but the value has already been clamped by the time it gets there, in two places. Each transit relay rewrites the LINKREQUEST's signalling bytes before forwarding it (`RNS/Transport.py:2437-2465` → `if packet.packet_type == RNS.Packet.LINKREQUEST:`). For a LINKREQUEST that carries signalling:
 
 ```python
 path_mtu = Link.mtu_from_lr_packet(packet)              # value in the request
@@ -2144,6 +2144,19 @@ elif nh_mtu < path_mtu or (ph_mtu and ph_mtu < path_mtu):
 ```
 
 A LINKREQUEST without signalling is forwarded unchanged. If the clamp fires with `ph_mtu` unset (`None`), `min()` raises and upstream drops the request as a protocol violation ("Undecodable path MTU signalling bytes"); a relay whose receiving interface has `HW_MTU` set never hits this. The strip cases are §6.6.6's 64-byte form. Verified by `tools/verify_transport_paths.py`.
+
+The second place is the responder's own Transport. Before it hands a LINKREQUEST to a **local** destination, it clamps the signalling to what the *receiving* interface supports (`RNS/Transport.py:2939-2968` → `# Handling for link requests to local destinations`):
+
+```python
+if receiving_interface.AUTOCONFIGURE_MTU or receiving_interface.FIXED_MTU:
+    nh_mtu = receiving_interface.HW_MTU
+else:
+    nh_mtu = Reticulum.MTU                              # 500
+if path_mtu and nh_mtu < path_mtu:
+    replace the signalling bytes with Link.signalling_bytes(nh_mtu, mode)
+```
+
+So even a direct, 0-hop request for a large MTU is answered with 500 when it arrives on an interface without MTU autoconfiguration, whatever that interface's `HW_MTU`. A responder that skips this step confirms an MTU its own interface may not carry. The same code strips the signalling when `HW_MTU` is `None`, but in RNS 1.6.2 no packet gets that far: the frame-size check on ingress cannot compare against `None`, so an interface without `HW_MTU` receives nothing. Verified by `tools/verify_transport_paths.py`.
 
 Because each relay rewrites the bytes it forwards, the responder's eventual LRPROOF carries the clamped value, not the originally-requested one. The clamp also affects link_id derivation: `link_id_from_lr_packet` strips trailing signalling bytes before hashing (per §6.3), so this in-place rewrite doesn't change the link_id even though it does change the wire bytes.
 
@@ -2741,7 +2754,7 @@ A minimal client may keep just the current ratchet privkey, accepting that the b
 
 ### 7.5 Periodic re-announce
 
-A path that is in use lasts a long time: `PATH_TIMEOUT` is one week on most interfaces, shorter on access-point and roaming interfaces (§12.4.1). A path nobody has used yet is dropped much sooner, since RNS 1.6: after `UNUSED_PATH_LINGER` = 1.75 h on a transport node and `UNUSED_PATH_LINGER_LEAF` = 12 min on a leaf (§12.4.2). So a destination that announces once and is then contacted later can find its path already gone, on leaves first. Clients should re-announce periodically; a 5–15 minute cadence is a reasonable baseline. Peers that still lack a path fall back to a path request (§7.1).
+A path that is in use lasts a long time: `PATH_TIMEOUT` is one week on most interfaces, shorter on access-point and roaming interfaces (§12.4.1). A path nobody has used yet is dropped much sooner, since RNS 1.6: after `UNUSED_PATH_LINGER` = 1.75 h on a transport node and `UNUSED_PATH_LINGER_LEAF` = 12 min on a leaf (§12.4.2). On interfaces slower than 25,000 bit/s, which includes nearly every LoRa setting, both are ten times longer: 17.5 h and 2 h. So a destination that announces once and is then contacted later can find its path already gone, on leaves first. Clients should announce when their connectivity changes and re-announce periodically, normally every 1–6 h; §9.7 has the guidance. Peers that still lack a path fall back to a path request (§7.1).
 
 ### 7.6 `TCPServerInterface.OUT` is True by default in practice
 
@@ -3155,17 +3168,41 @@ LoRa devices without an RTC will populate the LXMF `timestamp` field with second
 
 ### 9.7 Periodic re-announce is non-optional
 
-A path does not live forever after one announce. Its TTL is long: `PATH_TIMEOUT` (1 week) on a default interface, 1 day in access-point mode, 6 hours in roaming mode (§12.4.1). But since RNS 1.6 a path that no traffic has used is evicted much sooner: after 1.75 h on a transport node and 12 min on a leaf (§12.4.2). A peer that learned your path but has not yet sent to you will usually have lost it by the time it does. It then needs a path request (§7.1) that you answer (§7.2), or a fresh announce from you. A periodic re-announce keeps paths present across the mesh. (See also §7.5.) Verified by `tools/verify_transport_paths.py`.
+A path does not live forever after one announce. Its TTL is long: `PATH_TIMEOUT` (1 week) on a default interface, 1 day in access-point mode, 6 hours in roaming mode (§12.4.1). But since RNS 1.6 a path that no traffic has used is evicted much sooner: after 1.75 h on a transport node and 12 min on a leaf, or 17.5 h and 2 h when the path runs over an interface slower than 25,000 bit/s (§12.4.2). A peer that learned your path but has not yet sent to you will usually have lost it by the time it does. It then needs a path request (§7.1) that you answer (§7.2), or a fresh announce from you. A periodic re-announce keeps paths present across the mesh. (See also §7.5.) Verified by `tools/verify_transport_paths.py`.
 
-There is **no upstream-mandated default** — `RNS/Reticulum.py:1211` → `if discovery_announce_interval ==` uses `6*60*60` (6 h) for interface-level *discovery* announces and `RNS/Transport.py:371` → `mgmt_announce_interval =` uses `2*60*60` (2 h) for transport-management announces, but those are not the cadence end-user destinations announce at. The upstream manual recommends 30–60 minutes for a desktop client. Practical guidance for application destinations:
+Upstream enforces no cadence on the announcing side, but its advice is clear. The Reticulum 1.6.2 manual ([Announce Rate Control](https://github.com/markqvist/Reticulum/blob/1.6.2/docs/source/interfaces.rst#announce-rate-control)) says most applications can announce at start "and then only once every 6 hours or so", and that an application that seems to need more than one announce an hour is "most likely doing something wrong". It allows that very fast networks can support more. The defaults agree: `lxmd`'s example config suggests 6 h for its delivery destination (`LXMF/Utilities/lxmd.py:1163` → `# announce_interval = 360`), interface *discovery* announces default to 6 h (`RNS/Reticulum.py:1211` → `if discovery_announce_interval ==`), and transport-management announces go out every 2 h (`RNS/Transport.py:371` → `mgmt_announce_interval =`).
 
-| Deployment | RECOMMENDED cadence |
+**Transport nodes hold you to about one announce an hour.** By default a transport node rebroadcasts a destination's announces at most once per 3600 s, after a grace of 5 early ones (§12.3.4). A faster timer therefore reaches few nodes beyond those that hear you directly. It also uses up the grace: when you then move and announce from the new location, that announce may not be relayed.
+
+So announce on events, and use the timer only as a backstop:
+
+| Situation | RECOMMENDED |
 |---|---|
-| Low-MTU LoRa node, mostly-on radio | 5–10 min — short enough to outpace path-table TTL, sparse enough not to dominate airtime |
-| Always-on rnsd-on-IP relay | 15–30 min — faster doesn't help (peer caches stay fresh between announces) |
-| Mobile / power-constrained client | 5–10 min while radio active, suppress while suspended |
+| Any node | Announce at start, and when an interface comes up or reconnects |
+| Stationary | Every 1–6 h. Hourly is the fast end; go longer on slow settings or busy channels (see below) |
+| Moving between relays or gateways | Announce when connectivity changes. If the application cannot detect that, a 10–15 min timer, only while moving |
+| Fast interface, peers in direct range | 5–10 min is acceptable while active; suppress while suspended |
 
-AVOID < 60 s — short intervals trigger ingress rate limiting (§4.5 step 8) and burn ratchet-ring slots without benefit, since ratchets only rotate every 30 min anyway (§7.3.1). AVOID > 30 min on lossy links — the longer the gap, the more likely your next outbound message lands during a window when no relay holds a path back to you.
+The events and ranges in this table are guidance. The 1–6 h range follows the upstream advice above; the moving and direct-range timers are a judgement, not upstream values. Between announces, a peer whose unused path has lapsed recovers it with a path request, so answering those (§7.2) matters more than a short timer.
+
+**On slow interfaces, budget announces by airtime.** An RNode's on-air bitrate is (`RNS/Interfaces/RNodeInterface.py:699-701` → `self.bitrate = self.r_sf * (`):
+
+```
+bitrate = SF * (4 / CR) / (2^SF / (BW_Hz / 1000)) * 1000     # CR = 5..8
+airtime = announce_bytes * 8 / bitrate                       # per transmission, preamble not included
+```
+
+Every relay that rebroadcasts the announce spends that airtime again, on the same channel. For a 250-byte announce every 10 minutes, one transmission costs:
+
+| Radio setting | Bitrate | Airtime | Share of the channel |
+|---|---|---|---|
+| SF8 / 125 kHz / 4:5 | 3125 bit/s | 0.6 s | 0.11% |
+| SF10 / 250 kHz / 4:5 | 1953 bit/s | 1.0 s | 0.17% |
+| SF12 / 125 kHz / 4:8 | 183 bit/s | 10.9 s | 1.8% |
+
+Multiply by the number of announcing destinations and by the number of relays in range. At SF12 / 125 kHz / 4:8, ten destinations at that cadence fill 18% of the channel before any relay repeats them. Hourly announces cost a sixth of this.
+
+Announcing more often has no benefit for ratchets either: they rotate at most every 30 min (§7.3.1).
 
 ### 9.8 The destination hash uses the bare app-name string
 
@@ -3185,9 +3222,9 @@ logged before any filtering converts hours of "messages aren't arriving" debuggi
 
 ## 10. Resource fragmentation protocol
 
-A **Resource** transfers a payload that exceeds the per-packet content limit of an established Reticulum Link. It is the only way to carry an LXMF body, NomadNet page, or file larger than ~360 bytes (`LINK_PACKET_MAX_CONTENT`) over a Link. Resource is built **on top of** an active Link — it relies on the Link's session key for encryption (§3.1 link-derived form) and on the Link's bidirectional DATA channel for control traffic.
+A **Resource** transfers a payload that exceeds the per-packet content limit of an established Reticulum Link. It is the only way to carry an LXMF body, NomadNet page, or file too large for one Link packet (§10.1 gives the exact limits) over a Link. Resource is built **on top of** an active Link — it relies on the Link's session key for encryption (§3.1 link-derived form) and on the Link's bidirectional DATA channel for control traffic.
 
-The complete reference is `RNS/Resource.py` (1376 lines in RNS 1.6.2); `RNS/Packet.py:74-79` → `RESOURCE_ADV = 0x02` defines the context constants. This section describes the wire-level invariants a clean-room implementation must respect; many implementation choices (window sizing heuristics, watchdog timers, EIFR computation) are private and listed only when their absence would cause an interop break.
+The complete reference is `RNS/Resource.py` (1376 lines in RNS 1.6.2); `RNS/Packet.py:74-79` → `RESOURCE_ADV = 0x02` defines the context constants. This section describes the wire-level invariants a clean-room implementation must respect; many implementation choices (window sizing heuristics, EIFR computation) are private and listed only when their absence would cause an interop break. The transfer timers in §10.10.1 are private too, but getting them wrong kills transfers on slow links, so they are given in full.
 
 The advertisement, hash, part, request, hashmap-update, proof and cancel formats in §10.2–§10.12 are verified by `tools/verify_resource_wire.py`, which drives real upstream transfers and recomputes every hash and ciphertext independently.
 
@@ -3195,7 +3232,7 @@ The advertisement, hash, part, request, hashmap-update, proof and cancel formats
 
 Three triggers in upstream:
 
-1. **`LXMessage.send()` for `DIRECT` method with `representation == RESOURCE`.** Set automatically when the encrypted-form LXMF body exceeds `LINK_PACKET_MAX_CONTENT` (`LXMF/LXMessage.py:430-436` → `self.__delivery_destination = self.__destination`).
+1. **`LXMessage.send()` for `DIRECT` method with `representation == RESOURCE`.** Set automatically when `content_size > LINK_PACKET_MAX_CONTENT` (`LXMF/LXMessage.py:432-439` → `if content_size <= single_packet_content_limit:`). `content_size` is `len(packed_payload) - 16` (`LXMF/LXMessage.py:403` → `content_size     = len(packed_payload)-LXMessage.TIMESTAMP_SIZE-LXMessage.STRUCT_OVERHEAD`) and the limit is 319, which works out to a simpler rule: a Resource is used when the **plaintext** §5.2 container, `16 + 16 + 64 + len(packed_payload)`, is larger than 431 bytes. Two readings to avoid: it is not the encrypted size, and 431 is the class constant `Link.MDU`, not the negotiated `link.mdu` (§10.4), so a larger link MTU does not raise it. Verified by `tools/verify_resource_timing.py`.
 2. **NomadNet page request fulfillment** — a server returning a page whose body exceeds the link MTU.
 3. **Direct file transfers** via `rncp` and similar utilities.
 
@@ -3295,13 +3332,25 @@ bit 6 : a — application flag (RNS ≥ 1.6)
 > peers using different values disagree about which segment an HMU carries
 > and multi-segment transfers stall.
 >
+> The per-link payload limit is (`RNS/Link.py:624-626` → `def update_mdu(self):`):
+>
+> ```
+> link.mdu = floor((link.mtu - IFAC_MIN_SIZE(1) - HEADER_MINSIZE(19) - TOKEN_OVERHEAD(48)) / 16) * 16 - 1
+> ```
+>
+> That is 431 at MTU 500, 991 at 1064 and 8111 at 8192. The function's first
+> line assigns a different value that the second line overwrites. Verified by
+> `tools/verify_resource_timing.py`.
+>
 > The casing is upstream's only signal for this — `Link.MDU` is the class
 > constant, `link.mdu` the negotiated instance value. This spec follows the
 > same convention.
 
 `HASHMAP_MAX_LEN` matters: the entire hashmap may not fit in one ADV. If `n > HASHMAP_MAX_LEN`, the receiver reconstructs subsequent map segments via RESOURCE_HMU packets after exhausting the first slice (§10.7).
 
-The advertisement is sent once on `Resource.advertise()`; if no part requests arrive within the watchdog timeout, it is retransmitted up to `MAX_ADV_RETRIES = 4` times before the resource is cancelled (`Resource.py:586-603` → `while self.watchdog_lock:`).
+The advertisement is sent once on `Resource.advertise()`. If no part request arrives within `timeout + PROCESSING_GRACE` (1.0 s) of the last copy, it is sent again, up to `MAX_ADV_RETRIES = 4` times (`Resource.py:589-611` → `sleep_time = (self.adv_sent+self.timeout+Resource.PROCESSING_GRACE)-time.time()`). `timeout` is `link.rtt × 6` (`TRAFFIC_TIMEOUT_FACTOR`) unless the creator passed one; `Link.request` passes the request's own timeout to a request Resource (`Link.py:618` → `is_response = False, timeout = timeout)`). After the last copy the sender waits once more, then cancels: `RESOURCE_ICL` and status `FAILED`, so five waits in all.
+
+**A receiver MUST ignore an advertisement for a resource it is already receiving.** Retries mean a receiver can see the same advertisement several times, for example when its first RESOURCE_REQ was lost. Upstream looks up `h` among the link's incoming resources and drops the copy without answering (`Resource.py:226` → `if not resource.link.has_incoming_resource(resource):`); the receiver's own re-request timer (§10.10.1) recovers the lost request. A receiver that restarts the transfer instead throws away its progress on every retry. Both rules verified by `tools/verify_resource_timing.py`.
 
 > **Security: cap `t` and `d` at receive time.** `t` and `d` are the
 > sender's claims about how big the resource will be. A misbehaving
@@ -3405,7 +3454,7 @@ Receivers who already have the part for a requested map_hash don't issue request
 
 For each map_hash in a RESOURCE_REQ, the sender locates the matching pre-packed part within `parts[receiver_min_consecutive_height : receiver_min_consecutive_height + COLLISION_GUARD_SIZE]` and emits it as a regular Link DATA packet with `context = RESOURCE (0x01)` (`Resource.py:1032-1043` → `requested_hashes = request_data[pad+RNS.Identity.HASHLENGTH//8:]`). The body is just the part's encrypted data — no metadata, no sequence number. The receiver matches the inbound part to its hashmap by recomputing its 4-byte map_hash and inserting it into `parts[i]` at the position where `hashmap[i]` matches (`Resource.py:880-896` → `part_hash = self.get_map_hash(part_data)`).
 
-Two interop traps:
+Three interop traps:
 
 1. **Map_hashes are not guaranteed unique across the whole resource** — only within `COLLISION_GUARD_SIZE` of any sliding-window position. A receiver that searches the entire hashmap for a matching part-hash can mis-place a part if two distant parts collide. The reference receiver searches only `hashmap[consecutive_completed_height+1 : consecutive_completed_height+1+window]` (`Resource.py:882-884` → `search_start = self.consecutive_completed_height+1`).
 
@@ -3418,7 +3467,8 @@ Two interop traps:
    > implemented the old bounds still interoperates — the window is a
    > receiver-private search hint, not a negotiated value — but will
    > mis-place a part slightly more often under collision.
-2. **Parts are link-encrypted but otherwise opaque** — the receiver has no way to validate a part beyond its 4-byte map_hash until the whole resource assembles and the SHA-256 over the reassembled data matches `h`.
+2. **Parts are not individually proved.** Although they are DATA packets on a link, no packet of a Resource transfer gets a §6.5 PROOF: not the advertisement, the requests, the hashmap updates or the parts. Upstream creates no receipt for contexts `RESOURCE` to `RESOURCE_RCL` (`RNS/Transport.py:1669` → `not (packet.context >= RNS.Packet.RESOURCE and packet.context <= RNS.Packet.RESOURCE_RCL)`). The next RESOURCE_REQ acknowledges a window, and the single RESOURCE_PRF (§10.8) the whole. Verified by `tools/verify_resource_timing.py`.
+3. **Parts are link-encrypted but otherwise opaque** — the receiver has no way to validate a part beyond its 4-byte map_hash until the whole resource assembles and the SHA-256 over the reassembled data matches `h`.
 
 > **Implementation gotcha: chunks are NOT individually encrypted —
 > they are raw slices of an already-encrypted whole.** Per §10.2 step
@@ -3548,7 +3598,7 @@ The initiator's `validate_proof` (`Resource.py:801-846` → `def validate_proof(
 
 Either side can cancel; the body is just `resource_hash(32)`:
 
-- **`RESOURCE_ICL (0x06)`** — initiator cancel. Sent when the initiator decides to abort (e.g. the user kills the upload, the link MTU shrinks below the resource's pre-packed parts, the watchdog gives up after `MAX_RETRIES = 16`).
+- **`RESOURCE_ICL (0x06)`** — initiator cancel. Sent when the initiator decides to abort (e.g. the user kills the upload, the link MTU shrinks below the resource's pre-packed parts, or the watchdog gives up on an unanswered advertisement (§10.4), an idle transfer or a missing proof (§10.10.1)).
 - **`RESOURCE_RCL (0x07)`** — receiver reject / cancel. Sent on advertisement reject (`Resource.reject(adv_packet)`, `Resource.py:157-166` → `def reject(advertisement_packet):` in RNS 1.6.2, e.g. resource too large per app callback) and — since RNS 1.3.9 — on any receiver-side abort while the link is still active (`Resource.cancel()` receiver branch, `Resource.py:1136` → `cancel_packet = RNS.Packet(self.link, self.hash, context=RNS.Packet.RESOURCE_RCL)`). Before 1.3.9 only the reject path put RCL on the wire; a mid-transfer receiver abort was silent. Inbound RCL handling has existed on both sides throughout (`Link.py:1243` → `elif packet.context == RNS.Packet.RESOURCE_RCL:`).
 
 The side that cancels sets its own resource to `FAILED (0x07)`. The two inbound cases differ:
@@ -3557,6 +3607,19 @@ The side that cancels sets its own resource to `FAILED (0x07)`. The two inbound 
 - **RCL at the initiator.** The initiator calls `Resource._rejected` on the matching outgoing resource. Status becomes `REJECTED (0x09)`, not `FAILED` (`Resource.py:1151` → `self.status = Resource.REJECTED`). It sends nothing back.
 
 In every case the resource is removed from the link's resource list and the resource's callback runs, so an application can tell a peer rejection (`REJECTED`) from a local or initiator-side abort (`FAILED`).
+
+**Which advertisements get an RCL.** Only a refusal does, and not every refusal (`Link.py:1153-1202` → `elif packet.context == RNS.Packet.RESOURCE_ADV:`):
+
+| Advertisement | Answer |
+|---|---|
+| Request larger than the destination's `max_request_size`, or response larger than the request's `max_response_size` | RCL |
+| `ACCEPT_APP`, and the application callback returns false | RCL |
+| `ACCEPT_NONE` (the default), or `ACCEPT_APP` with no callback set | none, dropped silently |
+| Request on a destination with no request handlers, or response matching no pending request | none, dropped silently |
+| Already being received (§10.4) | none, dropped silently |
+| Does not unpack: not msgpack, a key missing, or `t` above `3 × MAX_EFFICIENT_SIZE` | none; **the receiver tears the link down** (LINKCLOSE) |
+
+The last row matters to senders: a malformed advertisement costs the whole link, not just the transfer. The link unpacks the advertisement to classify it before `Resource.accept` runs, so the quiet `except` branch in `accept` does not apply (`Link.py:1200-1202` → `Invalid resource advertisement on`). A sender that gets no answer sees only its advertisement retries run out. The application-callback, `ACCEPT_NONE` and malformed rows are verified by `tools/verify_resource_timing.py`; the rest are from source.
 
 ### 10.10 Sliding window and rate adaptation
 
@@ -3572,6 +3635,51 @@ WINDOW_FLEXIBILITY = 4
 ```
 
 After each successful round (every requested part arrived), `window += 1` up to `window_max`; `window_min += 1` once `window - window_min > WINDOW_FLEXIBILITY - 1` (`Resource.py::receive_part` → `self.window_min += 1`). The window cap is promoted to `WINDOW_MAX_FAST` after `FAST_RATE_THRESHOLD` consecutive rounds at observed throughput > `RATE_FAST = 50 kbps / 8`, and demoted to `WINDOW_MAX_VERY_SLOW` after `VERY_SLOW_RATE_THRESHOLD = 2` rounds below `RATE_VERY_SLOW = 2 kbps / 8` (`Resource.py::receive_part` → `self.rtt_rxd_bytes_at_part_req =`). These are receiver-private — they're not negotiated, so two implementations with different rate-detection cutoffs interop fine but may emerge with different effective throughput on the same channel.
+
+The window also shrinks. Each time the receiver times out waiting for parts, and `window` is still above `window_min`, `window` drops by 1 and `window_max` by 1 or 2 (`Resource.py:633-638` → `if self.window > self.window_min:`). From the initial 4 with a cap of 10, two timeouts give 3 with a cap of 8, then 2 with a cap of 6.
+
+#### 10.10.1 Transfer timers
+
+Neither side has a limit on total transfer time. Every timer here measures time since the last activity. **An implementation MUST NOT put a fixed deadline on a whole transfer**, on either side: at LoRa rates a healthy transfer of a few tens of kilobytes takes many minutes.
+
+**Sender, while parts are moving** (`Resource.py:647-654` → `max_wait = self.rtt * self.timeout_factor * self.max_retries + self.sender_grace_time + max_extra_wait`):
+
+```
+max_wait = rtt * 6 * 16 + 10 + 68
+cancel (RESOURCE_ICL) when now > last_activity + max_wait
+```
+
+- `last_activity` is refreshed by every part and every RESOURCE_HMU sent in answer to a RESOURCE_REQ.
+- `rtt` is the resource's own measurement, from the last advertisement sent to the first RESOURCE_REQ received (`Resource.py:1011-1013` → `rtt = time.time() - self.adv_sent`). It is not `link.rtt`.
+- 6 is `TRAFFIC_TIMEOUT_FACTOR`, 16 is `MAX_RETRIES`, 10 is `SENDER_GRACE_TIME`, and 68 is the sum of the receiver's per-retry delays, 0.5 s to 8 s. At an `rtt` of 7.3 s the wait is 779 s. It leaves room for several receiver retries, but not always all 16: the receiver's timeout follows the data rate and can be longer.
+
+**Sender, after every part has been sent once** (`Resource.py:656-676` → `elif self.status == Resource.AWAITING_PROOF:`): it waits `rtt × 3 + 10` s for the RESOURCE_PRF, four times over (asking the network cache for the proof after each of the first three), then cancels.
+
+**Receiver, waiting for parts** (`Resource.py:612-645` → `expected_tof_remaining = (self.outstanding_parts*self.sdu*8)/self.eifr`):
+
+```
+eifr      = expected in-flight rate, bit/s:
+              data rate measured over the last complete window, * 8
+              else the final eifr of the previous resource on this link
+              else link.establishment_cost * 8 / rtt
+part_wait = 2 * (outstanding_parts * sdu * 8) / eifr
+hmu_wait  = 3.5 * (sdu * 8) / eifr         # only while waiting for an HMU, or with no parts outstanding
+timeout   = last_activity + part_wait + hmu_wait + 0.25 + 0.5 * retries_used
+```
+
+On timeout the receiver shrinks the window and sends a new RESOURCE_REQ for what is still missing. Any part that arrives resets `retries_used`; after 16 re-requests in a row with no part arriving, the next timeout cancels with RESOURCE_RCL.
+
+The part wait follows the **measured data rate, not the link RTT**. RTT is measured on small packets, and on a slow link a window of full-size parts takes many times longer. At 40 bytes/s, four outstanding parts give a timeout of 93 s. A receiver that waits `2 × link.rtt` there re-requests parts that are still on the air, and every duplicate makes the channel slower.
+
+> **Upstream quirk: the first wait is about 8 times too short.** Until the
+> first part answers a request, upstream uses
+> `4 * (3 * sdu) / eifr` (`Resource.py:623` → `self.part_timeout_factor*((3*self.sdu)/self.eifr)`),
+> without the `* 8` that converts bytes to bits, and without `hmu_wait`. Expect
+> an upstream receiver on a slow link to repeat its first RESOURCE_REQ early.
+> The repeat is a new packet, so the sender answers it and sends those parts
+> again. New implementations SHOULD include the `* 8`.
+
+Verified by `tools/verify_resource_timing.py`, which runs the real watchdog on a simulated clock.
 
 ### 10.11 Multi-segment resources
 
@@ -3856,10 +3964,35 @@ Values from `RNS/Destination.py:76-78` → `ALLOW_NONE = 0x00`. Earlier revision
 `RNS/Link.py:1433-1620` → `class RequestReceipt():`. When `Link.request()` returns a `RequestReceipt`, the initiator can attach:
 
 - `response_callback(receipt)` — fires when the response has fully arrived (single packet OR resource concluded).
-- `failed_callback(receipt)` — fires on timeout or link teardown.
+- `failed_callback(receipt)` — fires on timeout, when a request Resource fails to send, or when the response is refused for its size.
 - `progress_callback(receipt)` — fires each time more bytes arrive (for Resource responses; reports `receipt.progress` 0.0..1.0).
 
 Default timeout is `link.rtt × link.traffic_timeout_factor + Resource.RESPONSE_MAX_GRACE_TIME × 1.125` — typically a few seconds plus a generous response-side grace. Caller can override via the `timeout=` kwarg.
+
+The receipt has five states (`RNS/Link.py:1439-1443` → `RECEIVING = 0x03`):
+
+| State | Value | Meaning | Request timeout applies |
+|---|---|---|---|
+| `FAILED` | `0x00` | Concluded without a response | — |
+| `SENT` | `0x01` | Request sent, or still being sent as a Resource | single-packet requests only |
+| `DELIVERED` | `0x02` | The request **Resource** has been fully delivered | yes |
+| `RECEIVING` | `0x03` | A response Resource has been accepted | **no** |
+| `READY` | `0x04` | Response complete | — |
+
+Two rules decide when the timeout counts:
+
+- **A request sent as a Resource starts its timeout when the transfer concludes, not when it is sent** (`RNS/Link.py:1489-1497` → `self.__resource_response_timeout = time.time()+self.timeout`). Until then `started_at` is unset and only the Resource's own timers (§10.10.1) run.
+- **The timeout stops applying once a response Resource is accepted.** The receipt enters `RECEIVING` on the response's advertisement, before any part arrives (`RNS/Link.py:1539-1542` → `self.status = RequestReceipt.RECEIVING`), and from then on the Resource's timers decide. An implementation without this state times out large pages and files that are still arriving.
+
+> **Upstream quirk: a response that fails mid-transfer is never reported.**
+> When the response Resource fails, upstream calls `request_timed_out`, which
+> only acts in `SENT` or `DELIVERED`
+> (`RNS/Link.py:1519-1520` → `self.status in [RequestReceipt.DELIVERED, RequestReceipt.SENT]`).
+> The receipt stays in `RECEIVING` and `failed_callback` never fires.
+> Implementations SHOULD fail the receipt here, and applications on upstream
+> RNS need their own check for a request that stops making progress.
+
+Verified by `tools/verify_resource_timing.py`.
 
 ### 11.6 NomadNet specifics (informational, not normative)
 
@@ -4270,6 +4403,30 @@ The cap is per-interface, not global — a relay with multiple interfaces budget
 
 `packet.context == PATH_RESPONSE` short-circuits the rebroadcast branch (`RNS/Transport.py:2722` → `if (RNS.Reticulum.transport_enabled() or is_from_local_client) and packet.context != RNS.Packet.PATH_RESPONSE:`). Path-response announces travel back along the reverse path from the responder to the requester (see §7.2 and `flows/path-discovery.md`), and the relay's job is to forward them on a single specific interface (`attached_interface`), not re-broadcast to the whole mesh. Mishandling this would multiply path-response traffic by the relay fanout.
 
+#### 12.3.4 Per-destination announce rate control
+
+A transport node limits how often it rebroadcasts announces for any one destination. When transport is enabled, every interface without explicit settings gets the defaults (`RNS/Reticulum.py:1174` → `if announce_rate_target  == None: announce_rate_target  = self._default_ar_target()`):
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `announce_rate_target` | 3600 s (`RNS/Interfaces/Interface.py:89` → `DEFAULT_AR_TARGET        = 3600`) | Minimum time between announces |
+| `announce_rate_grace` | 5 (`RNS/Interfaces/Interface.py:91` → `DEFAULT_AR_GRACE         = 5`) | Early announces tolerated before blocking |
+| `announce_rate_penalty` | 0 s (`RNS/Interfaces/Interface.py:90` → `DEFAULT_AR_PENALTY       = 0`) | Extra blocking time |
+
+The check runs on each accepted announce that is not a path response (`RNS/Storage.py:69-108` → `def check_and_update(self, destination_hash, now, target, grace, penalty):`). An announce that arrives less than `target` after the last unblocked one adds a violation; one that keeps to the target removes one. Once violations exceed the grace, announces are blocked until `target + penalty` after the last unblocked one. The first announce after that passes only because it kept to the target, and the next early one is blocked again.
+
+A blocked announce is not rebroadcast. It still updates the relay's own route (next hop, hops, interface), but not the entry's timestamp or expiry (`RNS/Transport.py:2839-2850` → `# Rate-limited announces do not update liveness`).
+
+Over 24 h with the defaults:
+
+| Announce every | Sent | Rebroadcast |
+|---|---|---|
+| 10 min | 144 | 25 |
+| 30 min | 48 | 20 |
+| 60 min | 24 | 24 |
+
+Verified by `tools/verify_transport_paths.py`.
+
 ### 12.4 Path table management
 
 `Transport.path_table[destination_hash]` entry shape (`RNS/Transport.py:5137-5143` → `IDX_PT_TIMESTAMP =`; written at `:2851` → `path_table_entry = [now, received_from, announce_hops, expires, random_blobs, packet.receiving_interface, packet.packet_hash, path_used]`). Field 6 holds only the announce's packet hash; the announce itself is fetched from the packet cache by that hash when it must be resent (`:4026` → `packet = Transport.get_cached_packet(Transport.path_table[destination_hash][IDX_PT_PACKET], packet_type="announce")`):
@@ -4303,7 +4460,7 @@ The wide spread of defaults reflects expected churn rates: AP-mode interfaces ha
 
 `Transport.jobs` runs a `stale_paths` accumulator that walks `path_table` and pops entries whose `expires` timestamp has passed, along with the other eviction cases below (`RNS/Transport.py:1178-1233` → `# Cull the path table`). Eviction is silent — no notification to the application; the next outbound message to the destination just re-discovers it via `request_path` per §7.1.
 
-A relay also evicts path entries whose underlying interface has been removed (`receiving_interface not in Transport.interfaces`). This handles the case where a TCP client disconnects.
+A relay also evicts path entries whose underlying interface has been removed (`receiving_interface not in Transport.interfaces`). This handles the case where a TCP client disconnects. The rule only works if an interface object stands for one network attachment. An implementation that keeps one interface and points it at a different radio or hub has to drop that interface's paths itself: their next hops do not exist on the new network, and packets sent to them are lost without an error. Reconnecting to the same endpoint is not such a change.
 
 > **Changed in RNS 1.6 — paths that are never used expire early.** Each
 > path entry now records when traffic last used it (`IDX_PT_USED`; set when a
@@ -4319,15 +4476,15 @@ A relay also evicts path entries whose underlying interface has been removed (`r
 >
 > (`RNS/Transport.py:468-471` → `Transport.unused_path_linger = Transport.UNUSED_PATH_LINGER_LEAF`). On an interface slower than
 > `PATH_SLOW_BITRATE = 25000` bps the linger is multiplied by
-> `PATH_SLOW_LINGER_FACTOR = 10`. Every five minutes, if there are more never-used paths than a
+> `PATH_SLOW_LINGER_FACTOR = 10`, giving 17.5 h and 2 h. Every five minutes, if there are more never-used paths than a
 > pool target (`PATH_POOL_UNUSED_MAX = 1536`, shrinking towards
 > `PATH_POOL_UNUSED_MIN = 512` once more than `PATH_POOL_USED_TARGET = 2048`
 > paths are in use), the surplus is culled, fast-interface and soonest-to-expire entries first.
 > A path whose `hops` exceeds `HOP_LIMITER` is also dropped.
 >
 > The interop consequence is that a peer that announced once and was never
-> contacted is forgotten after 12 minutes on a leaf, rather than kept for a
-> week. A sender that relies on an old cached path gets a path miss, and the
+> contacted is forgotten after 12 minutes on a leaf (2 h over a slow
+> interface), rather than kept for a week. A sender that relies on an old cached path gets a path miss, and the
 > §7.1 path request it triggers is the intended recovery.
 
 The TTLs and eviction rules in §12.4.1–§12.4.2 are verified by `tools/verify_transport_paths.py`.
@@ -4704,8 +4861,8 @@ These are not on the wire but affect timing-sensitive interop. A client that use
 | `Transport.hashlist_maxsize` | `1000000` | Packet-hash dedup filter, kept as two generations. When the live one passes `hashlist_maxsize // 2` entries, `jobs()` makes it the previous generation and starts an empty one; a hash counts as seen if it is in either (`RNS/Transport.py:1033-1035` → `Transport.packet_hashlist.swap()`). Since RNS 1.6 it is the bucketed `RNS.Storage.PacketHashlist`, persisted as `packet_hashlist.raw`. |
 | `Link.WATCHDOG_MAX_SLEEP` | `5s` | Cap on link watchdog sleep regardless of RTT. |
 | `Resource.WATCHDOG_MAX_SLEEP` | `1s` | Resource watchdog cadence cap. |
-| `Resource.PROCESSING_GRACE` | `1.0s` | Grace before a resource is considered timed out. |
-| `Resource.SENDER_GRACE_TIME` | `10.0s` | End-of-transfer grace if some parts haven't been requested. |
+| `Resource.PROCESSING_GRACE` | `1.0s` | Added to the timeout before each advertisement retry (§10.4). |
+| `Resource.SENDER_GRACE_TIME` | `10.0s` | Added to the sender's idle timeout and to its wait for the final proof (§10.10.1). |
 
 A client running on a constrained device (less RAM, slower CPU) can scale all of these up — at the cost of slower path-table responsiveness and slightly later timeout decisions. Don't scale them down unless you've actually measured your platform; below ~100 ms `job_interval` upstream Python burns measurable CPU just on the bookkeeping passes.
 
@@ -4772,6 +4929,11 @@ A client running on a constrained device (less RAM, slower CPU) can scale all of
 |---|---|---|
 | Resource advertisement arrives, but my receiver never asks for parts | §10.5 — RESOURCE_REQ shape: `exhausted_flag(1) [\|\| last_map_hash(4)] \|\| resource_hash(32) \|\| requested_map_hashes(N×4)` | §10.5 |
 | Resource transfers but assemble fails with hash mismatch | §10.12 — encryption is applied to the WHOLE concatenated body BEFORE part splitting. Accumulate all parts, then run `link.decrypt()` once | §10.12 |
+| Large transfer dies partway on slow links, always after about the same elapsed time | §10.10.1 — the sender or receiver has a fixed deadline for the whole transfer. Time out on inactivity only | `tools/verify_resource_timing.py` |
+| Transfer on a slow link sends many parts twice | §10.10.1 — the receiver's re-request timeout is a multiple of link RTT instead of following the measured data rate | `tools/verify_resource_timing.py` |
+| Transfer restarts from zero every few seconds | §10.4 — the receiver restarts on a repeated advertisement instead of ignoring it | `tools/verify_resource_timing.py` |
+| Large response fails with a request timeout while still arriving | §11.5 — no `RECEIVING` state; the request timeout must stop once the response Resource is accepted | `tools/verify_resource_timing.py` |
+| Link closes as soon as a Resource is advertised | §10.9 — the advertisement does not unpack (missing key, bad msgpack, oversize `t`); upstream tears the link down | `tools/verify_resource_timing.py` |
 | Resource hash collisions during construction | §10.2 step 9 — collision-guard must regenerate `random_hash` and recompute the hashmap when any 4-byte map_hash collides within `COLLISION_GUARD_SIZE` window | §10.2 step 9 |
 | `ADV` for >1MiB body never resolves | §10.11 — multi-segment cutover at `MAX_EFFICIENT_SIZE = 1 MiB - 1`. Each segment is a separate Resource; sender only sends segment N+1's ADV after PRF for segment N | §10.11 |
 
@@ -4834,6 +4996,10 @@ Reticulum has time-sensitive behaviour scattered across many sections. This is t
 
 Most upstream Python code assumes wall time is available because it runs on hosts with NTP. Embedded clean-room implementations need to be careful about which kind each call site needs.
 
+**Monotonic is not enough on a device that sleeps: the clock must also count the time spent asleep.** Many monotonic clocks stop while the CPU is suspended, including Linux `CLOCK_MONOTONIC`, which is what `time.monotonic()` reads there, and Android's `SystemClock.uptimeMillis()`. Use one that keeps counting, such as `CLOCK_BOOTTIME` or `SystemClock.elapsedRealtime()`. Upstream's link and resource timers compare `time.time()` values (`RNS/Link.py:858-866` → `if now >= last_inbound + self.stale_time:`), so they do count suspended time.
+
+The right clock only gives the right answer when something asks. A timer cannot fire during suspend, so after waking, compare elapsed time before relying on cached state. In particular, check `last_inbound + stale_time` before sending on an existing link instead of trusting a status that the watchdog has not had a chance to update. Slow links are the most exposed: `stale_time` is 720 s at the maximum keepalive (§6.7), and a transfer can run for minutes with the screen off.
+
 ### 15.2 Required: monotonic seconds (every implementation)
 
 These break a single-clock implementation if missing. All can be satisfied by **boot-relative seconds** — they only need order, not absolute value.
@@ -4842,7 +5008,7 @@ These break a single-clock implementation if missing. All can be satisfied by **
 |---|---|---|
 | Link RTT measurement | §6.7.1 | `keepalive` interval can't adapt; defaults to `KEEPALIVE_MAX = 360s` worst case |
 | Link watchdog (last_inbound, last_outbound, last_keepalive timestamps) | §6.7 | Link can't detect staleness; lingers forever or tears down spuriously |
-| Resource transfer watchdog (last_activity, advertisement retry timing) | §10 | Resource transfers stall without retry; SENDER_GRACE_TIME never triggers |
+| Resource transfer watchdog (last_activity, advertisement retry timing) | §10 | Resource transfers stall without retry, and a dead one is never cancelled (§10.10.1). Also happens when the clock or the timer stops during suspend (§15.1) |
 | `Transport.path_requests` rate-limit (`PATH_REQUEST_MI = 20s` minimum interval) | §7.1 | Path? storms — repeats faster than rate limit allows |
 | `Transport.tables_last_culled` periodic eviction trigger | §13.4 | Path/reverse/link tables grow without bound |
 | `Transport.discovery_pr_tags` rotation (`PATH_REQUEST_GATE_TIMEOUT = 45s`) | §7.2.2 | Path-request dedup table never evicts old entries |
