@@ -2724,7 +2724,12 @@ When fulfilling a `path?` request via `Destination.announce(path_response=True, 
 
 #### 7.3.5 Ratchet-less announces are always accepted
 
-Emitting `context_flag = 0` (no `ratchet_pub` field, body layout per §4.5 step 1, second branch) is interop-correct against every RNS 1.x receiver. `validate_announce` parses both layouts unconditionally; there are no upstream peers that strict-reject ratchet-less announces. The trade-off is **forward secrecy only**: a ratchet-less destination encrypts every opportunistic message to its long-term X25519 key (§3.2 step 2), so a future leak of that long-term privkey decrypts every prior message. Path-table population, signature verification, dest_hash routing, and Link establishment all work unchanged. A new implementation that defers ratchets to v2 will interop fine; the missing forward secrecy should be called out in its README. A future RNS major *may* make ratchets mandatory, but that would be a wire-incompatible change announced ahead of time.
+Emitting `context_flag = 0` (no `ratchet_pub` field, body layout per §4.5 step 1, second branch) is interop-correct against every RNS 1.x receiver. `validate_announce` parses both layouts unconditionally; there are no upstream peers that strict-reject ratchet-less announces. At the RNS layer the trade-off is **forward secrecy only**: a ratchet-less destination encrypts every opportunistic message to its long-term X25519 key (§3.2 step 2), so a future leak of that long-term privkey decrypts every prior message. Path-table population, signature verification, dest_hash routing, and Link establishment all work unchanged. A new implementation that defers ratchets to v2 should call out the missing forward secrecy in its README. If it receives LXMF, it also needs to accept inbound links (next paragraph). A future RNS major *may* make ratchets mandatory, but that would be a wire-incompatible change announced ahead of time.
+
+**For an LXMF receiver, no ratchet can also mean no opportunistic messages** (verified by `tools/verify_delivery_method_default.py`). The delivery method is the sending app's choice, and LXMF's default is `DIRECT`, however small the message (`LXMF/LXMessage.py:407-408` → `if self.desired_method == None:`). LXMF never turns a `DIRECT` message into an `OPPORTUNISTIC` one. A sending app can see whether a peer announced a ratchet: `RNS.Identity.current_ratchet_id` returns `None` if it did not (`RNS/Identity.py:515` → `def current_ratchet_id(destination_hash):`). An app that requests `OPPORTUNISTIC` only for peers with a ratchet therefore opens a link (§6) to a ratchet-less one, even for a two-byte message. Upstream's own delivery destinations always have ratchets enabled (`LXMF/LXMRouter.py:424` → `delivery_destination.enable_ratchets(`). So:
+
+- A receiver that does not answer LINKREQUESTs SHOULD announce a ratchet. Without one, messages from such apps fail with no trace on the receiver but unanswered LINKREQUESTs.
+- A ratchet does not replace link support. Messages too long for one packet, and all messages from apps that leave the default, still arrive over a link.
 
 ### 7.4 Ratchet ring (inbound decrypt tolerance)
 
@@ -4793,6 +4798,7 @@ A client running on a constrained device (less RAM, slower CPU) can scale all of
 
 | Symptom | Likely cause | Fix / verifier |
 |---|---|---|
+| Peers accept my announce and I can message them, but their messages never arrive, however short; I only see LINKREQUESTs | §7.3.5 — the sender chose `DIRECT`, which is LXMF's default, or chose it because you announced no ratchet. Announce a ratchet, and answer inbound links | `tools/verify_delivery_method_default.py` |
 | Messages from clockless devices appear at January 1, 1970 | §9.6 — substitute. Treat any timestamp before `1577836800` (2020-01-01) as "no clock"; substitute local receive time | §9.6 |
 | Modern Sideband marks my messages as spam / drops them | §5.7 — recipient requires a stamp (announced via `stamp_cost` in app_data) and your client doesn't compute one. PoW is SHA-256 over `message_id` (no expansion since LXMF 1.3.2; the legacy 3000-round HKDF form is still accepted), target_cost leading zero bits | §5.7 |
 | Display name disappears after a re-announce | §9.4 — wrong name-priority order. Use `extracted ?? existing ?? known_label ?? ""`, NOT `extracted ?? known_label ?? existing ?? ""` | §9.4 |
