@@ -12,7 +12,7 @@ Out of scope: opportunistic delivery (see [`send-opportunistic-lxmf.md`](send-op
 
 DIRECT is reached two ways:
 
-1. **App-requested:** `LXMessage(desired_method=LXMessage.DIRECT, …)`. Used for messages too large for one packet, or for sessions where the app wants the link's full-duplex DATA channel (e.g. an interactive chat). The router opens or reuses an `RNS.Link` to the recipient and sends the message over it.
+1. **App-requested, or no method given:** `LXMessage(desired_method=LXMessage.DIRECT, …)`, which is also the default when `desired_method` is `None` (`LXMF/LXMessage.py:407-408` → `if self.desired_method == None:`). Used for messages too large for one packet, or for sessions where the app wants the link's full-duplex DATA channel (e.g. an interactive chat). The router opens or reuses an `RNS.Link` to the recipient and sends the message over it.
 2. **Auto-downgrade from OPPORTUNISTIC:** `LXMessage.pack` falls back to `DIRECT` when the destination is `SINGLE` and the content size exceeds `ENCRYPTED_PACKET_MAX_CONTENT` (`LXMF/LXMessage.py:412-416` → `Falling back to link-based delivery.`). A `PLAIN` destination is never downgraded: content over `PLAIN_PACKET_MAX_CONTENT` raises `TypeError` instead (`:419-426` → `raise TypeError(f"LXMessage desired opportunistic delivery method`). The originator may or may not surface this transition to the user; it's silent at the protocol layer.
 
 Within DIRECT there are two **representations** decided at pack time (`LXMF/LXMessage.py:432-439` → `elif self.desired_method == LXMessage.DIRECT:`):

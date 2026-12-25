@@ -74,7 +74,7 @@ error, so the list can't rot.
 
 ## Status
 
-Populated against RNS 1.6.2 / LXMF 1.3.2 (all 37 scripts re-run green at this pin). Every script prints a `PASS` line per check, then ends with `ALL PASS` and exit code 0. A failure prints `FAIL:` and exits non-zero. Scripts that call `RNS.Reticulum.exit_handler()` restore `sys.stdout` and `sys.stderr` afterwards, because RNS points both at `/dev/null` on shutdown:
+Populated against RNS 1.6.2 / LXMF 1.3.2 (all 38 scripts re-run green at this pin). Every script prints a `PASS` line per check, then ends with `ALL PASS` and exit code 0. A failure prints `FAIL:` and exits non-zero. Scripts that call `RNS.Reticulum.exit_handler()` restore `sys.stdout` and `sys.stderr` afterwards, because RNS points both at `/dev/null` on shutdown:
 
 | Script | Verifies SPEC.md section | Status |
 |---|---|---|
@@ -112,6 +112,7 @@ Populated against RNS 1.6.2 / LXMF 1.3.2 (all 37 scripts re-run green at this pi
 | `verify_propagation_get.py` | §5.8.3 — the `/get` retrieval response is a flat list of bodies (not the `[timestamp, [bodies]]` upload envelope), each stripped of its propagation stamp, and `full_hash(body_as_received)` reproduces the node's `transient_id` so the `have_ids` purge round closes | ✅ |
 | `verify_resource_sizing.py` | §10.2 step 6, §10.4, §5.7.4 — which Resource quantities follow the negotiated link MTU vs. which are fixed class constants; that upstream still imposes no receive-time part-size check; the `stamp_cost` range `1 ≤ c < 100` (int or float) with `< 1 → None` and `>= 100` refused; the Resource app flag, the empty-hashmap advertisement and `HASHMAP_IS_EMPTY` | ✅ |
 | `verify_resource_wire.py` | §10.2, §10.4–§10.9, §10.11, §10.12 — real Resource transfers over a stubbed link pair, every hash and Token checked independently: ADV msgpack key order and encoding; `h = SHA256(uncompressed plaintext incl. metadata ‖ r)`; `t`/`d`/`n`; parts are bare slices of one link Token with `m[i] = SHA256(slice ‖ r)[:4]`; REQ, exhausted-REQ and HMU bodies (n > 74); unencrypted PRF `h ‖ SHA256(plaintext ‖ h)`; ICL/RCL bodies = `h`; split-resource ADV `d` = total size | ✅ |
+| `verify_delivery_method_default.py` | §7.3.5 — LXMF packs a message with no `desired_method` as DIRECT whatever its size; `current_ratchet_id` is `None` after a ratchet-less announce; LXMRouter delivery destinations announce a ratchet | ✅ |
 | `verify_ratchet_dedup.py` | §7.3 / §4.5 step 6.3 — confirms replay defence is keyed on `random_blob`, NOT on `(dest_hash, ratchet_pub)` | ✅ |
 | `verify_ingress_bounds.py` | §2.2, §4.5 — `Packet.unpack` rejects a zero-length data field (HEADER_1 and HEADER_2); `Transport.inbound` refuses an ANNOUNCE over the 500-byte `Reticulum.MTU` before `validate_announce` runs; since RNS 1.6 a `HEADER_1` announce must be ≤ 484 bytes (send and receive) and announce data ≥ 84 bytes, while a 500-byte `HEADER_2` announce is accepted | ✅ |
 | `verify_resource_segment_store.py` | §10.11.1 — receiver-side multi-segment store: `storagepath` keyed on the advertised `o` alone (per-node, shared across links), segments concatenated in **arrival** order rather than by `i`, and the 24 h idle `RESOURCE_CACHE` / 15 min sweep / 64-char filename filter | ✅ |
